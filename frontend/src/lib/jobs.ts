@@ -72,7 +72,16 @@ export const SOURCE_LABELS: Record<string, string> = {
   wellfound: "Wellfound",
   yc: "Y Combinator",
   atsindex: "Company job boards",
+  linkedin_posts: "LinkedIn posts",
   sample: "Sample",
+}
+
+/** The source of LinkedIn hiring posts: a row from it is a lead (a person hiring), not a job posting. */
+export const POST_SOURCE = "linkedin_posts"
+
+/** True when the row is a LinkedIn hiring post rather than a job posting. */
+export function isPost(job: JobOut): boolean {
+  return job.source === POST_SOURCE
 }
 
 export function sourceLabel(source: string): string {

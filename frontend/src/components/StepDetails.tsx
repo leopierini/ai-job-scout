@@ -1,6 +1,7 @@
 import type { ReactNode } from "react"
 
 import type { StepName, StepState } from "@/api/types"
+import { funnelText, yieldLines } from "@/lib/posts"
 
 const MAX_REASONS = 10
 
@@ -18,6 +19,29 @@ interface Area {
 
 function asList<T>(value: unknown): T[] {
   return Array.isArray(value) ? (value as T[]) : []
+}
+
+/**
+ * "LinkedIn posts: 25 found, …" or "founder's associate, English: 12 found, …": the name, then the counts in the
+ * numbers font. The counts hold no ": ", so the last one ends the name (a search's phrase may have its own).
+ */
+function countsLine(line: string): ReactNode {
+  const at = line.lastIndexOf(": ")
+  const counts = line.slice(at + 2).split(/(\d+)/)
+  return (
+    <>
+      <span className="font-medium text-foreground">{line.slice(0, at)}</span>:{" "}
+      {counts.map((part, i) =>
+        i % 2 === 1 ? (
+          <span key={i} className="num">
+            {part}
+          </span>
+        ) : (
+          part
+        ),
+      )}
+    </>
+  )
 }
 
 /** The details a step opens to, or null when it has none worth opening. */
@@ -61,15 +85,37 @@ export function stepDetails(step: StepName, state: StepState): ReactNode {
   }
   if (step === "score") {
     const errors = asList<string>(state.data.errors)
-    if (!errors.length) return null
+    const funnel = funnelText(state.data.posts)
+    const yields = yieldLines(state.data.posts)
+    if (!errors.length && !funnel) return null
     return (
-      <ul className="flex list-disc flex-col gap-0.5 pl-4 text-foreground">
-        {errors.map((e, i) => (
-          <li key={i} className="break-words">
-            {e}
-          </li>
-        ))}
-      </ul>
+      <div className="flex flex-col gap-2">
+        {funnel && (
+          <div>
+            <p className="break-words">
+              {countsLine(funnel)}
+            </p>
+            {yields.length > 0 && (
+              <ul className="mt-2 flex flex-col gap-1">
+                {yields.map((line, i) => (
+                  <li key={i} className="break-words">
+                    {countsLine(line)}
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+        )}
+        {errors.length > 0 && (
+          <ul className="flex list-disc flex-col gap-0.5 pl-4 text-foreground">
+            {errors.map((e, i) => (
+              <li key={i} className="break-words">
+                {e}
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
     )
   }
   return null

@@ -23,6 +23,7 @@ export const OFF_STARTUP_SOURCES: Pick<
   | "wellfound"
   | "yc"
   | "atsindex"
+  | "linkedin_posts"
   | "startup_places"
   | "startup_queries"
 > = {
@@ -39,4 +40,12 @@ export const OFF_STARTUP_SOURCES: Pick<
   wellfound: board("f"),
   yc: board("y"),
   atsindex: board("a"),
+  linkedin_posts: {
+    enabled: false,
+    actor: "p",
+    queries: [],
+    max_posts_per_search: 25,
+    price_per_result: 0.0007,
+    max_email_lookups_per_run: 10,
+  },
 }

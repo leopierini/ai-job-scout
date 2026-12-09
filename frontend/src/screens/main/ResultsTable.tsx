@@ -6,6 +6,7 @@ import { ErrorNote } from "@/components/ErrorNote"
 import { FlagChip } from "@/components/FlagChip"
 import { ScoreCell } from "@/components/ScoreCell"
 import { ScrollStrip } from "@/components/ScrollStrip"
+import { Badge } from "@/components/ui/badge"
 import { Button, buttonVariants } from "@/components/ui/button"
 import {
   DropdownMenu,
@@ -19,7 +20,17 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { relativeDay, STATUS_LABELS } from "@/lib/format"
-import { filterJobs, fullDay, monthYear, SOURCE_LABELS, sortJobs, sourceLabel, type SortDir, type SortKey } from "@/lib/jobs"
+import {
+  filterJobs,
+  fullDay,
+  isPost,
+  monthYear,
+  SOURCE_LABELS,
+  sortJobs,
+  sourceLabel,
+  type SortDir,
+  type SortKey,
+} from "@/lib/jobs"
 import { TABLE_COLUMNS } from "@/lib/search-options"
 import { cn } from "@/lib/utils"
 import { JobRowDetails } from "./JobRowDetails"
@@ -205,6 +216,9 @@ function JobRow({
   const place = shortPlace(job.location)
   const starts = monthYear(job.start_date)
   const posted = relativeDay(job.posted)
+  const post = isPost(job)
+  // A hiring post's line starts with who wrote it: the person to write to.
+  const meta = [post && job.recruiter, job.company, place].filter(Boolean).join(" · ")
 
   // Clicking anywhere on the row opens it; its links, buttons and menus keep their own clicks.
   const onRowClick = (e: MouseEvent<HTMLTableRowElement>) => {
@@ -232,7 +246,12 @@ function JobRow({
             >
               {job.title}
             </button>
-            <p className="text-13 text-muted-foreground">{[job.company, place].filter(Boolean).join(" · ")}</p>
+            {post && (
+              <Badge variant="secondary" className="ml-2 rounded-sm align-text-bottom font-semibold text-muted-foreground">
+                Post
+              </Badge>
+            )}
+            <p className="text-13 text-muted-foreground">{meta}</p>
             {/* Phones: the other columns' content, then the actions. */}
             <div className="mt-2 flex flex-col gap-2 md:hidden">
               {columns.includes("why") && <Why job={job} view={view} />}
