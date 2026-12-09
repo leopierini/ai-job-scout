@@ -3,6 +3,7 @@ import json
 import re
 import threading
 import time
+from dataclasses import replace
 from datetime import date, datetime, timedelta
 
 import httpx
@@ -14,6 +15,7 @@ from jobscout.errors import ApifyError, ConfigError, ProviderError
 from jobscout.models import POST_SOURCE, JobState, PostReading, ScoreResult, Status
 from jobscout.outputs.notion import NotionClient
 from jobscout.outputs.webhook import WebhookOutput
+from jobscout.emails import EMAIL_ACTOR, EMAIL_MODE
 from jobscout.pipeline import COUNT_KEYS, Pipeline, build_pipeline
 from jobscout.scoring.providers import FakeProvider
 from jobscout.settings import Secrets, Settings
@@ -1634,8 +1636,9 @@ def test_rescore_uses_the_post_prompt(db, respx_mock):
     provider = PostsProvider({dropped.pk: other_hirer("not_hiring", reason="Shares a conference talk."),
                               kept.pk: own_team(95, roles=["Product Analyst"])})  # fmt: skip
     events = []
+    apify = FakeApify()
     s = make_pipeline(
-        db, [], provider=provider, settings=settings, on_event=events.append,
+        db, [], provider=provider, settings=settings, on_event=events.append, apify=apify,
         notion=NotionClient("tok", httpx.Client(), sleep=no_sleep),
         webhook=WebhookOutput(HOOK_URL, httpx.Client(), sleep=no_sleep),
     ).rescore()  # fmt: skip
@@ -1651,7 +1654,204 @@ def test_rescore_uses_the_post_prompt(db, respx_mock):
     assert update.call_count == 1  # re-sent as a re-scored job is
     assert hook.call_count == 1 and json.loads(hook.calls[0].request.content)["id"] == kept.pk
     assert s.counts["posts_not_own_team"] == 1
+    assert db.get(kept.pk).recruiter_url and not db.get(kept.pk).email_checked  # a lead that needs an email...
+    assert apify.runs == []  # ...is never looked up by a re-score
     assert s.counts["emails_looked_up"] == 0 and s.counts["emails_found"] == 0
     score = final_events(events)["score"]
     assert score.message.startswith("2 of 2 scored · 1 post not from the hiring team")
     assert "posts" not in score.data  # a re-score searches nothing
+
+
+# --- email lookup ---
+
+
+class FakeApify:
+    """Stands in for ApifyClient: records every run and answers with `answer` (items, or an error to raise)."""
+
+    def __init__(self, answer=()):
+        self.answer = answer
+        self.runs = []
+
+    def run_actor(self, actor, payload):
+        self.runs.append((actor, payload))
+        if isinstance(self.answer, Exception):
+            raise self.answer
+        return list(self.answer)
+
+
+def found(*authors):
+    """The email actor's items: each author has a work email at kestrel.example."""
+    return [{"linkedinUrl": f"https://example.com/in/{a}", "email": f"{a.split('-')[0]}@kestrel.example"}
+            for a in authors]  # fmt: skip
+
+
+def stored_lead(db, job_id, author, score=85, profile=True):
+    """A post the AI already read as a lead from the hiring team (kept at 70 or more)."""
+    post = make_post(job_id, author=author)
+    if not profile:
+        post = replace(post, recruiter_url="")
+    db.insert_scraped([post], {post.pk: f"post|{author}|{job_id}"})
+    reading = PostReading(post.pk, "own_team", ["Analyst"], "Kestrel Payments", "Amsterdam", "junior", score,
+                          "Fits.", [], "", "")  # fmt: skip
+    db.save_post_reading(reading, f"Analyst {job_id}", 70, f"post|{author}|analyst-{job_id}")
+    return post.pk
+
+
+def email_settings(cap=10):
+    settings = Settings()
+    settings.linkedin_posts.max_email_lookups_per_run = cap
+    return settings
+
+
+def test_emails_only_for_kept_leads_best_first_capped(db):
+    good = stored_lead(db, "1", "mara-lindqvist", score=80)
+    best = stored_lead(db, "2", "tomas-varga", score=95)
+    stored_lead(db, "3", "ines-moreau", score=50)  # below the minimum
+    stored_lead(db, "4", "oskar-lund", score=99, profile=False)  # no profile link
+    scored_row(db, make_job(job_id="5", recruiter_url="https://example.com/in/sunniva-dahl"))  # a job, not a lead
+    apify, events = FakeApify(found("tomas-varga", "mara-lindqvist")), []
+    s = make_pipeline(db, [], settings=email_settings(cap=1), apify=apify, on_event=events.append).run()
+    assert apify.runs == [(EMAIL_ACTOR, {"profileScraperMode": EMAIL_MODE,
+                                         "urls": ["https://example.com/in/tomas-varga"]})]  # fmt: skip
+    assert db.get(best).recruiter_email == "tomas@kestrel.example" and db.get(best).email_checked
+    assert not db.get(good).email_checked  # waits for the next run
+    assert s.counts["emails_looked_up"] == 1 and s.counts["emails_found"] == 1
+    assert final_events(events)["save"].message == "0 kept · 0 sent · 0 failed · 1 email found"
+
+    s = make_pipeline(db, [], settings=email_settings(cap=1), apify=apify).run()
+    assert apify.runs[-1][1]["urls"] == ["https://example.com/in/mara-lindqvist"]
+    assert db.get(good).recruiter_email == "mara@kestrel.example"
+    # Every lead is looked up once: a third run sends nothing.
+    make_pipeline(db, [], settings=email_settings(cap=1), apify=apify).run()
+    assert len(apify.runs) == 2
+
+
+def test_cap_zero_makes_no_call(db):
+    pk = stored_lead(db, "1", "mara-lindqvist")
+    apify, events = FakeApify(found("mara-lindqvist")), []
+    s = make_pipeline(db, [], settings=email_settings(cap=0), apify=apify, on_event=events.append).run()
+    assert apify.runs == [] and not db.get(pk).email_checked
+    assert "email" not in final_events(events)["save"].message
+    assert s.counts["emails_looked_up"] == 0 and s.cost_usd == 0
+
+
+def test_no_candidates_makes_no_call(db):
+    apify, events = FakeApify(), []
+    make_pipeline(db, [], settings=email_settings(), apify=apify, on_event=events.append).run()
+    assert apify.runs == []
+    assert final_events(events)["save"].message == "0 kept · 0 sent · 0 failed"
+
+
+def test_email_lookup_error_fails_nothing(db, respx_mock):
+    route = respx_mock.post(HOOK_URL).respond(200)
+    pk = stored_lead(db, "1", "mara-lindqvist")
+    apify, events = FakeApify(ApifyError(LIMIT_MESSAGE, kind="limit")), []
+    s = make_pipeline(
+        db, [], settings=email_settings(), apify=apify, on_event=events.append,
+        webhook=WebhookOutput(HOOK_URL, httpx.Client(), sleep=no_sleep),
+    ).run()  # fmt: skip
+    assert s.status == "done" and route.call_count == 1  # the lead is still sent, without an email
+    assert final_events(events)["save"].message == f"0 kept · 1 sent · 0 failed · email lookup: {LIMIT_MESSAGE}"
+    assert not db.get(pk).email_checked  # tried again next run
+    assert s.counts["emails_looked_up"] == 0 and s.cost_usd == 0
+
+
+def test_email_before_first_webhook_send(db, respx_mock):
+    pk = stored_lead(db, "1", "mara-lindqvist")
+    seen = []
+
+    def send(request):
+        seen.append(db.get(json.loads(request.content)["id"]).recruiter_email)
+        return httpx.Response(200)
+
+    respx_mock.post(HOOK_URL).mock(side_effect=send)
+    make_pipeline(
+        db, [], settings=email_settings(), apify=FakeApify(found("mara-lindqvist")),
+        webhook=WebhookOutput(HOOK_URL, httpx.Client(), sleep=no_sleep),
+    ).run()  # fmt: skip
+    assert seen == ["mara@kestrel.example"]
+    assert db.get_delivery(pk, "webhook")["state"] == "delivered"
+
+
+def test_late_email_requeues_outputs(db, respx_mock):
+    late, none = stored_lead(db, "1", "mara-lindqvist"), stored_lead(db, "2", "tomas-varga")
+    for pk, page in ((late, "page-1"), (none, "page-2")):
+        db.mark_delivery(pk, "notion", "delivered", external_id=page, pushed_status=Status.TO_REVIEW)
+        db.mark_delivery(pk, "webhook", "delivered", pushed_status=Status.TO_REVIEW)
+    respx_mock.post(f"{NOTION_API}/databases/{DB_ID}/query").respond(
+        200, json={"results": [_notion_page("page-1", "To review"), _notion_page("page-2", "To review")],
+                   "has_more": False},
+    )  # fmt: skip
+    update = respx_mock.patch(f"{NOTION_API}/pages/page-1").respond(200, json={"id": "page-1"})
+    untouched = respx_mock.patch(f"{NOTION_API}/pages/page-2").respond(200, json={"id": "page-2"})
+    hook = respx_mock.post(HOOK_URL).respond(200)
+    s = make_pipeline(
+        db, [], settings=_notion_settings(), apify=FakeApify(found("mara-lindqvist")),
+        notion=NotionClient("tok", httpx.Client(), sleep=no_sleep),
+        webhook=WebhookOutput(HOOK_URL, httpx.Client(), sleep=no_sleep),
+    ).run()  # fmt: skip
+    assert s.counts["emails_looked_up"] == 2 and s.counts["emails_found"] == 1
+    assert [json.loads(c.request.content)["id"] for c in hook.calls] == [late]  # sent again, with its email
+    assert update.call_count == 1 and untouched.call_count == 0
+    d = db.get_delivery(late, "notion")
+    assert (d["state"], d["external_id"]) == ("delivered", "page-1")  # the same page, updated
+
+
+def test_status_changed_before_save_is_skipped(db):
+    lead, no_link = make_post("1"), replace(make_post("2", author="tomas-varga"), recruiter_url="")
+    readings = {lead.pk: own_team(90), no_link.pk: own_team(95, roles=["Product Analyst"])}
+    apify = FakeApify(found("mara-lindqvist"))
+
+    def mark_not_interested(event):
+        if event.step == "score" and event.status != "running":  # after scoring, before Save
+            db.set_status(lead.pk, Status.NOT_INTERESTED)
+
+    s = make_pipeline(
+        db, [posts_source(en=posts_found(lead, no_link))], provider=PostsProvider(readings),
+        settings=email_settings(), apify=apify, on_event=mark_not_interested,
+    ).run()  # fmt: skip
+    assert db.get(lead.pk).state == JobState.KEPT and db.get(no_link.pk).state == JobState.KEPT
+    assert apify.runs == []  # neither is sent to the email actor
+    assert s.counts["emails_looked_up"] == 0
+
+
+def test_email_cost_in_run_cost(db):
+    stored_lead(db, "1", "mara-lindqvist")
+    stored_lead(db, "2", "tomas-varga")
+    s = make_pipeline(db, [], settings=email_settings(), apify=FakeApify(found("mara-lindqvist"))).run()
+    assert s.counts["emails_looked_up"] == 2 and s.counts["emails_found"] == 1
+    assert s.cost_usd == pytest.approx(2 * 0.01)  # each profile sent is paid for, found or not
+
+
+def test_sample_and_rescore_never_look_up(db):
+    settings = sample_settings()
+    settings.linkedin_posts.enabled = True
+    settings.linkedin_posts.queries = [PHRASE]
+    with build_pipeline(settings, Secrets(apify_token="t"), db, SAMPLE_PROFILE, sample=True) as p:
+        assert p._apify is None
+        s = p.run()
+    assert s.status == "done" and s.counts["emails_looked_up"] == 0
+
+    pk = stored_lead(db, "1", "mara-lindqvist")
+    apify = FakeApify(found("mara-lindqvist"))
+    s = make_pipeline(db, [], provider=PostsProvider(), settings=email_settings(), apify=apify).rescore()
+    assert apify.runs == [] and not db.get(pk).email_checked and s.counts["emails_looked_up"] == 0
+
+
+def test_build_pipeline_wires_the_email_lookup(db):
+    s = Settings()
+    s.scoring.provider = "ollama"
+    s.linkedin.enabled = False
+    s.linkedin_posts.enabled = True
+    s.linkedin_posts.queries = [PHRASE]
+    with build_pipeline(s, Secrets(apify_token="t"), db, "p") as p:
+        assert p._apify is not None
+    with build_pipeline(s, Secrets(apify_token="t"), db, "p", for_rescore=True) as p:
+        assert p._apify is None
+    s.linkedin_posts.max_email_lookups_per_run = 0
+    with build_pipeline(s, Secrets(apify_token="t"), db, "p") as p:
+        assert p._apify is None
+    s.linkedin_posts.max_email_lookups_per_run = 10
+    s.linkedin_posts.enabled = False
+    with build_pipeline(s, Secrets(apify_token="t"), db, "p") as p:
+        assert p._apify is None

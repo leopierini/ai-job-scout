@@ -1,0 +1,40 @@
+[
+  {
+    "linkedinUrl": "https://example.com/in/mara-lindqvist",
+    "firstName": "Mara",
+    "lastName": "Lindqvist",
+    "headline": "Head of Product at Kestrel Payments",
+    "email": "Mara@Kestrel.example "
+  },
+  {
+    "publicIdentifier": "tomas-varga",
+    "firstName": "Tomas",
+    "lastName": "Varga",
+    "headline": "Founder at Fernhill Robotics",
+    "emails": ["tomas.varga@gmail.com", "tomas@fernhill.example"]
+  },
+  {
+    "linkedinUrl": "https://example.com/in/ines-moreau/?originalSubdomain=fr",
+    "firstName": "Ines",
+    "lastName": "Moreau",
+    "headline": "CTO at Larchwood Health",
+    "emails": [
+      {"email": "ines@larchwood.example", "type": "work", "confidence": 0.9},
+      {"email": "ines.moreau@outlook.com", "type": "personal", "confidence": 0.95}
+    ]
+  },
+  {
+    "linkedinUrl": "https://example.com/in/sunniva-dahl",
+    "firstName": "Sunniva",
+    "lastName": "Dahl",
+    "headline": "Engineering Manager at Pinecrest Labs",
+    "emails": []
+  },
+  {
+    "linkedinUrl": "https://example.com/in/oskar-lund",
+    "firstName": "Oskar",
+    "lastName": "Lund",
+    "headline": "Head of Growth at Birchway",
+    "email": "oskar@birchway.example"
+  }
+]

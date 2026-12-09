@@ -149,17 +149,22 @@ def mark_rescored(
     failed = 0
     for r in results:
         if r.score >= min_score or include_below:
-            for output in (WEBHOOK, NOTION):
-                d = db.get_delivery(r.pk, output)
-                if d is not None:
-                    db.mark_delivery(
-                        r.pk, output, "pending", external_id=d["external_id"],
-                        pushed_status=_status(d["pushed_status"]),
-                    )  # fmt: skip
+            requeue(db, r.pk)
             continue
         if notion is not None and not _archive_page(db, notion, r.pk, beat):
             failed += 1  # retried by the next run's cleanup
     return failed
+
+
+def requeue(db: Database, pk: str) -> None:
+    """Send the job again to every output that already has it (a new score, or an email found late): its
+    deliveries become pending, keeping the page id and the status the output last got."""
+    for output in (WEBHOOK, NOTION):
+        d = db.get_delivery(pk, output)
+        if d is not None:
+            db.mark_delivery(
+                pk, output, "pending", external_id=d["external_id"], pushed_status=_status(d["pushed_status"])
+            )
 
 
 def _failed(db: Database, row: JobRow, output: str, previous: dict, external_id: str | None, error: str) -> None:

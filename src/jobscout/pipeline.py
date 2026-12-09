@@ -11,13 +11,14 @@ from jobscout import _dedup as dedup
 from jobscout import _output_sync as sync
 from jobscout import _posts as posts
 from jobscout import _search as search
+from jobscout import emails
 from jobscout._steps import STEPS, UNEXPECTED, StepResult, StepRunner, ignore  # noqa: F401 - STEPS is public here
 from jobscout._text import plural
 from jobscout.cleanup import ClosedChecker, archive_closed, closed_candidates, run_cleanup
 from jobscout.closed import ClosedCheck, Progress, check_closed
 from jobscout.costs import APIFY_BOARDS, PAID_SOURCES, billed_cost, closed_check_cost
 from jobscout.db import Database
-from jobscout.errors import ConfigError, NotionError
+from jobscout.errors import ApifyError, ConfigError, NotionError
 from jobscout.models import HIRERS, POST_SOURCE, JobRow, JobState, PostReading, RunSummary, ScoreResult, StepEvent
 from jobscout.normalize import PlaceMatcher, TermMatcher, dedup_key
 from jobscout.outputs.notion import NotionClient
@@ -104,6 +105,7 @@ class Pipeline(StepRunner):
         cancel: threading.Event | None = None,
         client: httpx.Client | None = None,
         closed_check: ClosedChecker | None = None,
+        apify: ApifyClient | None = None,
     ) -> None:
         super().__init__(db, on_event, cancel)
         self._settings = settings
@@ -118,6 +120,8 @@ class Pipeline(StepRunner):
         self._closed_check = closed_check  # None: jobs that stopped taking applications are not looked for
         self._checked: set[str] | None = None  # pks checked for closing this run; None: not checked at cleanup
         self._closed_cost = 0.0
+        self._apify = apify  # None: no work email is looked up (a sample run, a re-score, or the lookup is off)
+        self._email_cost = 0.0
         self._start_time = now()
         self._counts: dict[str, int] = {}
         self._billed: dict[str, int] = {}
@@ -147,7 +151,7 @@ class Pipeline(StepRunner):
                 "search": lambda: self._search(override_days),
                 "filter": self._filter,
                 "score": self._score,
-                "save": self._save,
+                "save": lambda: self._save(look_up_emails=True),
             },
             run_id,
         )
@@ -167,6 +171,7 @@ class Pipeline(StepRunner):
         self._closed = set()
         self._checked = None
         self._closed_cost = 0.0
+        self._email_cost = 0.0
         self._notion_blocked = False
         self._found_now = set()
         self._post_searches = None
@@ -183,7 +188,7 @@ class Pipeline(StepRunner):
                 run_id=self._run_id,
                 status=status,
                 counts=dict(self._counts),
-                cost_usd=billed_cost(self._billed, self._settings) + self._closed_cost,
+                cost_usd=billed_cost(self._billed, self._settings) + self._closed_cost + self._email_cost,
                 error=error,
             )
             self._db.finish_run(self._run_id, summary)
@@ -506,13 +511,15 @@ class Pipeline(StepRunner):
 
     # --- 5. save ----------------------------------------------------------
 
-    def _save(self) -> StepResult:
+    def _save(self, look_up_emails: bool = False) -> StepResult:
+        """`look_up_emails`: a run (never a re-score) looks up the leads' work emails before anything is sent."""
         self._counts["duplicates"] += dedup.drop_kept_duplicates(self._db)
         closed: list[tuple[str, str]] = []
         note = ""
         if self._checked is not None and not self._notion_blocked:  # checked at cleanup: now the jobs kept since
             closed, note = self._archive_closed(closed_candidates(self._db.tracked(), self._settings.cleanup))
             self._counts["archived"] += len(closed)
+        email_note = self._look_up_emails() if look_up_emails else ""
         csv_note = sync.auto_export_csv(self._db, self._settings.outputs.csv)
         include_below = self._settings.scoring.send_below_threshold
         sends: list[Callable[[], bool]] = []
@@ -543,9 +550,37 @@ class Pipeline(StepRunner):
             final += f" · {len(closed)} closed"
         if note:
             final += f" · closed-job check: {note}"
+        if email_note:
+            final += f" · {email_note}"
         if csv_note:
             final += f" · {csv_note}"
         return StepResult(final, done=delivered + failed, total=len(sends))
+
+    def _look_up_emails(self) -> str:
+        """Look up a work email for the best kept leads, before the CSV and the first send, so they carry it.
+        Returns the Save message's part ("" when nothing was looked up). An Apify error fails nothing."""
+        cap = self._settings.linkedin_posts.max_email_lookups_per_run
+        if self._apify is None or cap <= 0:
+            return ""
+        rows = self._db.email_candidates(cap)  # read now: a lead marked Not interested since scoring is left out
+        if not rows:
+            return ""
+        if self._cancel.is_set():  # nothing paid for after a cancel; the send loop below stops the step
+            return ""
+        self._emit("running", f"Looking up {plural(len(rows), 'email')}")
+        try:
+            found = emails.look_up(rows, self._apify)
+        except ApifyError as exc:
+            return f"email lookup: {exc}"
+        self._email_cost += emails.profiles_sent(rows) * emails.EMAIL_PRICE_USD
+        for pk, email in found.items():
+            self._db.set_email_checked(pk, email)
+            if email:
+                sync.requeue(self._db, pk)  # an output that already has the lead gets it again, with the email
+        n = sum(1 for email in found.values() if email)
+        self._counts["emails_looked_up"] += len(found)
+        self._counts["emails_found"] += n
+        return f"{plural(n, 'email')} found"
 
 
 def build_pipeline(
@@ -600,7 +635,13 @@ def build_pipeline(
         raise ConfigError("The webhook is on but has no URL. Add one, or turn the webhook off.")
 
     check_closed_jobs = not for_rescore and settings.cleanup.enabled and settings.cleanup.closed
-    needs_http = uses_apify or bool(free) or notion_cfg.enabled or hook_cfg.enabled or check_closed_jobs
+    # Work emails for the source's leads: in a run, with the source on and a token (none needed otherwise).
+    look_up_emails = (
+        not for_rescore and posts_cfg.enabled and posts_cfg.max_email_lookups_per_run > 0 and bool(secrets.apify_token)
+    )
+    needs_http = (
+        uses_apify or bool(free) or notion_cfg.enabled or hook_cfg.enabled or check_closed_jobs or look_up_emails
+    )
     client = httpx.Client() if needs_http else None
     sources: list[Source] = []
     apify = ApifyClient(secrets.apify_token, client) if client is not None and secrets.apify_token else None
@@ -620,6 +661,7 @@ def build_pipeline(
     return Pipeline(
         settings, secrets, db, profile_md, sources, provider,
         notion=notion, webhook=webhook, on_event=on_event, cancel=cancel, client=client, closed_check=closed_check,
+        apify=apify if look_up_emails else None,
     )  # fmt: skip
 
 
