@@ -149,6 +149,13 @@ describe("the shared startup searches", () => {
     expect(headlineFor(s)).toBe("founding engineer")
   })
 
+  test("LinkedIn posts alone give the headline their searches", () => {
+    const own = startups((s) => ({ ...s, linkedin_posts: { ...s.linkedin_posts, enabled: true, queries: ["product builder"] } }))
+    expect(headlineFor(own)).toBe("product builder")
+    const shared = startups((s) => ({ ...s, linkedin_posts: { ...s.linkedin_posts, enabled: true } }))
+    expect(headlineFor(shared)).toBe("AI engineer")
+  })
+
   test("an Apify board with only the shared searches needs the Apify token", () => {
     const s = startups((s) => ({ ...s, wttj: { ...s.wttj, enabled: true } }))
     expect(sourcesInUse(s)).toEqual(["wttj"])
