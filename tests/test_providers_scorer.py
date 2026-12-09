@@ -24,7 +24,7 @@ from jobscout.scoring.providers import (
     make_provider,
     test_provider as check_provider,
 )
-from jobscout.scoring.scorer import score_jobs
+from jobscout.scoring.scorer import read_posts, score_jobs
 from jobscout.settings import ScoringSettings, Secrets
 
 TODAY = date(2026, 11, 1)
@@ -432,3 +432,92 @@ def test_unexpected_provider_exception_fails_only_its_batch():
     assert [r.pk for r in out.results] == ["linkedin:1", "linkedin:2"]
     assert out.failed == ["linkedin:3", "linkedin:4"]
     assert out.errors == ["The AI request failed unexpectedly."]
+
+
+# --- read_posts ------------------------------------------------------------------
+
+def _posts(n):
+    return [
+        make_job(source="linkedin_posts", job_id=f"p{i}", title="", company="", location="", description=f"Hiring {i}")
+        for i in range(1, n + 1)
+    ]
+
+
+def _post_ids(prompt):
+    return [p["id"] for p in json.loads(prompt.split("<posts>\n")[1].split("\n</posts>")[0])]
+
+
+def _reading_answer(ids):
+    return json.dumps(
+        [
+            {"id": i, "hirer": "own_team", "roles": ["Analyst"], "company": "Fjord Labs", "location": "Oslo",
+             "seniority": "junior", "score": 80, "reason": "ok", "flags": [], "start_date": "", "deadline": ""}
+            for i in ids
+        ]
+    )
+
+
+def _read(posts, provider, batch_size=10, on_results=None):
+    kwargs = {"on_results": on_results} if on_results else {}
+    return read_posts(
+        posts, provider, "profile", ScoringSettings(batch_size=batch_size), TODAY,
+        lambda *a: None, threading.Event(), **kwargs,
+    )
+
+
+def test_read_posts_retries_skipped_once():
+    prompts = []
+
+    class OnRetry:
+        def complete(self, prompt):
+            prompts.append(_post_ids(prompt))
+            return _reading_answer(prompts[-1][:1] if len(prompts) == 1 else prompts[-1])
+
+    out = _read(_posts(2), OnRetry())
+    assert sorted(r.pk for r in out.results) == ["linkedin_posts:p1", "linkedin_posts:p2"]
+    assert out.failed == [] and out.errors == []
+    assert prompts == [["linkedin_posts:p1", "linkedin_posts:p2"], ["linkedin_posts:p2"]]
+
+
+def test_read_posts_leaves_posts_the_retry_still_misses():
+    calls = []
+
+    class Never:
+        def complete(self, prompt):
+            calls.append(1)
+            return _reading_answer(_post_ids(prompt)[:1])
+
+    out = _read(_posts(3), Never(), batch_size=3)
+    assert len(calls) == 2 and len(out.results) == 2
+    assert out.failed == ["linkedin_posts:p3"]
+    assert out.errors == ["The AI didn't return a valid reading for 1 post."]
+
+
+def test_read_posts_batches_and_hands_results_over_per_batch():
+    batches, handed = [], []
+
+    class P:
+        def complete(self, prompt):
+            batches.append(_post_ids(prompt))
+            return _reading_answer(batches[-1])
+
+    out = _read(_posts(5), P(), batch_size=2, on_results=lambda rs: handed.append(len(rs)))
+    assert [len(b) for b in batches] == [2, 2, 1] and handed == [2, 2, 1] and len(out.results) == 5
+
+
+def test_read_posts_provider_error_fails_only_its_batch_and_cancel_stops():
+    class P:
+        def complete(self, prompt):
+            ids = _post_ids(prompt)
+            if "linkedin_posts:p1" in ids:
+                raise ProviderError("rate limited")
+            return _reading_answer(ids)
+
+    out = _read(_posts(3), P(), batch_size=2)
+    assert out.failed == ["linkedin_posts:p1", "linkedin_posts:p2"] and out.errors == ["rate limited"]
+    assert [r.pk for r in out.results] == ["linkedin_posts:p3"]
+
+    cancel = threading.Event()
+    cancel.set()
+    cancelled = read_posts(_posts(2), P(), "p", ScoringSettings(), TODAY, lambda *a: None, cancel)
+    assert cancelled.failed == ["linkedin_posts:p1", "linkedin_posts:p2"] and cancelled.results == []

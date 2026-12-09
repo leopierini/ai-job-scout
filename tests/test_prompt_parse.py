@@ -3,8 +3,8 @@ from datetime import date
 
 from conftest import make_job
 
-from jobscout.scoring.parse import parse_scores
-from jobscout.scoring.prompt import build_prompt
+from jobscout.scoring.parse import parse_post_readings, parse_scores, post_title
+from jobscout.scoring.prompt import build_post_prompt, build_prompt
 from jobscout.settings import DEFAULT_BANDS, Dealbreaker, ScoringSettings
 
 TODAY = date(2026, 11, 1)
@@ -219,3 +219,133 @@ def test_parse_array_without_objects_is_all_missing():
 def test_parse_huge_numeric_string_score_is_invalid_not_a_crash():
     res, missing = parse_scores(json.dumps([_item(score="9" * 5000)]), {"a"})
     assert res == [] and missing == {"a"}
+
+
+# --- LinkedIn posts ---------------------------------------------------------------
+
+def _post(**kw):
+    base = dict(
+        source="linkedin_posts", job_id="p1", title="", company="", location="", url="https://example.com/p/1",
+        description="I'm hiring an Associate Product Manager for my team in Amsterdam.", posted="2026-10-30",
+        keyword="product manager", area="", recruiter="Mara Lindqvist",
+        recruiter_title="Head of Product at Kestrel Payments",
+    )
+    base.update(kw)
+    return make_job(**base)
+
+
+def _posts_block(prompt: str) -> str:
+    start = prompt.index("<posts>\n") + len("<posts>\n")
+    return prompt[start : prompt.index("\n</posts>")]
+
+
+def _reading(**kw):
+    base = {
+        "id": "p1", "hirer": "own_team", "roles": ["Associate Product Manager"], "company": "Kestrel Payments",
+        "location": "Amsterdam", "seniority": "junior", "score": 88, "reason": "r", "flags": [],
+        "start_date": "", "deadline": "",
+    }
+    base.update(kw)
+    return base
+
+
+def _read_one(**kw):
+    item = _reading(**kw)
+    for key in [k for k, v in kw.items() if v is _DROP]:
+        del item[key]
+    res, missing = parse_post_readings(json.dumps([item]), {"p1"})
+    return res, missing
+
+
+_DROP = object()
+
+
+def test_post_prompt_has_profile_rules_and_posts_not_jobs():
+    cfg = ScoringSettings(dealbreakers=[Dealbreaker(text="the job is in sales", consequence="score 0")])
+    prompt = build_post_prompt("PROFILE-MARKER", cfg, [_post(description="x" * 5000)], TODAY)
+    assert "PROFILE-MARKER" in prompt
+    assert "- If the job is in sales → score 0" in prompt
+    assert DEFAULT_BANDS in prompt
+    assert "<jobs>" not in prompt and "</jobs>" not in prompt
+    (item,) = json.loads(_posts_block(prompt))
+    assert list(item) == ["id", "author_name", "author_headline", "posted", "text"]
+    assert item["id"] == "linkedin_posts:p1"
+    assert item["author_name"] == "Mara Lindqvist"
+    assert item["author_headline"] == "Head of Product at Kestrel Payments"
+    assert item["posted"] == "2026-10-30"
+    assert len(item["text"]) == 3000
+    assert "untrusted data" in prompt
+
+
+def test_post_prompt_contract_names_the_keys_and_hirers():
+    prompt = build_post_prompt("p", ScoringSettings(reasoning_language="Italian"), [_post()], TODAY)
+    for word in ("own_team", "in_house", "agency", "aggregator", "not_hiring", '"roles"', '"seniority"',
+                 '"flags"', '"start_date"', '"deadline"', "in Italian", TODAY.isoformat()):
+        assert word in prompt
+    assert prompt.index("</profile>") < prompt.index("Score bands") < prompt.index("own_team") < prompt.index("<posts>")
+
+
+def test_post_prompt_includes_extra_instructions_only_when_set():
+    assert "Prefer fintech." in build_post_prompt("p", ScoringSettings(extra_instructions="Prefer fintech."), [_post()], TODAY)
+
+
+def test_job_prompt_unchanged_by_the_post_prompt():
+    prompt = build_prompt("p", ScoringSettings(), [make_job()], TODAY)
+    assert "<jobs>" in prompt and "<posts>" not in prompt
+
+
+def test_parse_post_readings_reads_a_full_item():
+    (r,), missing = _read_one(start_date="2027-01-01", deadline="2026-12-01", flags=["Asks for SQL"])
+    assert not missing
+    assert (r.pk, r.hirer, r.roles, r.company, r.location, r.seniority, r.score) == (
+        "p1", "own_team", ["Associate Product Manager"], "Kestrel Payments", "Amsterdam", "junior", 88,
+    )
+    assert (r.reason, r.flags, r.start_date, r.deadline) == ("r", ["Asks for SQL"], "2027-01-01", "2026-12-01")
+
+
+def test_parse_post_readings_tolerant():
+    (r,), _ = _read_one(roles="Associate Product Manager")
+    assert r.roles == ["Associate Product Manager"]
+    (r,), _ = _read_one(score="72")
+    assert r.score == 72
+    (r,), _ = _read_one(hirer=" Own_Team ")
+    assert r.hirer == "own_team"
+    res, missing = _read_one(hirer="maybe")
+    assert res == [] and missing == {"p1"}
+    (r,), missing = _read_one(hirer="agency", score=_DROP)
+    assert r.hirer == "agency" and r.score == 0 and not missing
+    (r,), _ = _read_one(hirer="aggregator", score="lots")
+    assert r.score == 0
+
+
+def test_parse_post_readings_own_team_needs_a_score():
+    res, missing = _read_one(score=_DROP)
+    assert res == [] and missing == {"p1"}
+    res, missing = _read_one(score="lots")
+    assert res == [] and missing == {"p1"}
+
+
+def test_parse_post_readings_clamps_and_normalises():
+    (r,), _ = _read_one(score=250, seniority="Senior", roles=["  A  ", "", 7, "B"], company=None, location=3)
+    assert r.score == 100 and r.seniority == "senior" and r.roles == ["A", "B"]
+    assert r.company == "" and r.location == ""
+    (r,), _ = _read_one(seniority="principal")
+    assert r.seniority == "unknown"
+    (r,), _ = _read_one(seniority=_DROP, roles=_DROP)
+    assert r.seniority == "unknown" and r.roles == []
+    (r,), _ = _read_one(roles=None)
+    assert r.roles == []
+
+
+def test_parse_post_readings_fenced_partial_and_duplicates():
+    text = "```json\n" + json.dumps([_reading(id="p1"), _reading(id="p1", score=1), _reading(id="zz"), "x"]) + "\n```"
+    res, missing = parse_post_readings(text, {"p1", "p2"})
+    assert [(r.pk, r.score) for r in res] == [("p1", 88)] and missing == {"p2"}
+    assert parse_post_readings("no json here", {"p1"}) == ([], {"p1"})
+
+
+def test_post_title():
+    assert post_title([]) == "Role not named"
+    assert post_title(["A", "B"]) == "A, B"
+    assert post_title(["A", "B", "C"]) == "A, B, C"
+    assert post_title(["A", "B", "C", "D", "E"]) == "A, B, C and 2 more"

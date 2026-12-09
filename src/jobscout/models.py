@@ -110,6 +110,24 @@ class ScoreResult:
     deadline: str
 
 
+HIRERS = ("own_team", "in_house", "agency", "aggregator", "not_hiring")  # who is hiring, as the AI reads a post
+
+
+@dataclass
+class PostReading:
+    pk: str
+    hirer: str  # one of HIRERS
+    roles: list[str]
+    company: str
+    location: str
+    seniority: str  # intern, junior, mid, senior, lead or unknown
+    score: int  # 0 unless the hirer is own_team
+    reason: str
+    flags: list[str]
+    start_date: str
+    deadline: str
+
+
 StepName = Literal["cleanup", "search", "filter", "score", "save"]
 StepStatus = Literal["pending", "running", "done", "error", "skipped"]
 
