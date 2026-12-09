@@ -7,8 +7,8 @@ who decides. The post often comes before the official job posting, or alongside 
 write to. Today the app finds job postings only: it shows the job, rarely the person.
 
 This source finds those posts and lists the **person to contact**, with the role, the fit score and, for the
-good ones, a work email. The owner is an early-career candidate in Europe (AI product builder, associate
-product manager, product manager, founder's associate, internships). That matters for yield: most hiring
+good ones, a work email. The spike measured it for an early-career profile in Europe (product and
+founder's-associate roles, internships). That matters for yield: most hiring
 posts are for mid and senior roles, so few leads pass the minimum score, and each one must be cheap.
 
 Words used below: a **post** is one LinkedIn post; a **lead** is a post the AI judged to be written by someone
@@ -534,11 +534,12 @@ All with respx or fakes, fictional people and companies only, each test in its o
   the per-search yield shows which phrases to keep.
 - **A post found by two searches is billed twice.** Phrases that overlap ("product manager" and "AI product
   manager") pay for the same posts. The section's hint asks for role phrases that differ from each other.
-- **The post prompt differs from the tested one** by carrying the app's dealbreakers and bands. Worth one
-  manual check with the owner's provider on a few stored posts before merging (AI tokens only, no Apify).
-- **The email actor is unverified** until the paid test on the owner's profile (decision 23): its output
-  fields and whether a profile with no email is billed. How often a work email is found at all will only show
-  on real leads.
+- **The post prompt differs from the tested one** by carrying the app's dealbreakers and bands. Checked on
+  2026-12-09 on the spike's 61 posts: the same "who is hiring" call on 60, and the same leads at 70 or more.
+- **The email actor** was checked once on 2026-12-09 (decision 23): `emails` is a list of objects with `email`,
+  `free`, `deliverable`, `status` and `qualityScore`, and the profile is named by `linkedinUrl`,
+  `publicIdentifier` and `originalQuery`. Whether a profile with no email costs $0.004 or $0.01, and how often a
+  work email is found, will only show on real leads.
 - **The AI can still be wrong** in both directions. The only guard is the layered counts and the owner's eye
   on the first runs; a lead wrongly set aside is not shown anywhere.
 - **Actor drift.** Price, fields and the free plan's limits can change. The price is a setting; parsing is
