@@ -9,15 +9,17 @@ import httpx
 import pytest
 from conftest import make_job
 
+from jobscout._posts import funnel_line
 from jobscout.errors import ApifyError, ConfigError, ProviderError
-from jobscout.models import JobState, ScoreResult, Status
+from jobscout.models import POST_SOURCE, JobState, PostReading, ScoreResult, Status
 from jobscout.outputs.notion import NotionClient
 from jobscout.outputs.webhook import WebhookOutput
 from jobscout.pipeline import COUNT_KEYS, Pipeline, build_pipeline
 from jobscout.scoring.providers import FakeProvider
 from jobscout.settings import Secrets, Settings
-from jobscout.sources import AreaResult, SearchArea
+from jobscout.sources import AreaResult, SearchArea, SearchYield
 from jobscout.sources.apify import AUTH_MESSAGE, LIMIT_MESSAGE
+from jobscout.sources.linkedin_posts import LinkedInPostsSource, languages_for
 from jobscout.sources.sample import _DATA as SAMPLE_DATA
 from jobscout.sources.sample import (
     SAMPLE_PROFILE,
@@ -1307,3 +1309,349 @@ def test_cleanup_reports_progress_while_checking(db):
     make_pipeline(db, [], closed_check=FakeClosedCheck(), on_event=events.append).run()
     running = [e.message for e in events if e.step == "cleanup" and e.status == "running"]
     assert "Checking 1 of 1 kept jobs" in running
+
+
+# --- LinkedIn hiring posts ---
+
+POST_TEXT = (
+    "I'm hiring an Associate Product Manager for my team in Amsterdam. First product role welcome, and you will "
+    "work with me on the roadmap of our payments app. Message me if this sounds like you."
+)
+GERMAN_POST = (
+    "Wir suchen eine Produktmanagerin oder einen Produktmanager für unser Team. Du arbeitest mit Design und "
+    "Entwicklung an der Roadmap und sprichst jede Woche mit den Menschen, die das Produkt nutzen. Die Stelle ist "
+    "für dich, wenn du neugierig auf Nutzer bist und aus dem, was du lernst, klare Entscheidungen machst."
+)
+PHRASE = "founder's associate"
+
+
+def make_post(job_id, author="mara-lindqvist", text=POST_TEXT, **kw):
+    """A fictional hiring post as the source stores it: no title, company or place until the AI reads it."""
+    return make_job(
+        source=POST_SOURCE, job_id=job_id, title="", company="", location="",
+        url=f"https://example.com/posts/{job_id}", description=text, keyword=PHRASE, area="English",
+        recruiter="Mara Lindqvist", recruiter_title="Head of Product at Kestrel Payments",
+        recruiter_url=f"https://example.com/in/{author}", **kw,
+    )  # fmt: skip
+
+
+def posts_found(*posts, language="en", set_aside=None, found=None):
+    """One posts area that ran one search and returned these posts (plus `set_aside` dropped for free)."""
+    dropped = sum((set_aside or {}).values())
+    n = found if found is not None else len(posts) + dropped
+    return AreaResult(
+        list(posts), n, True, set_aside=dict(set_aside or {}),
+        searches=[SearchYield(PHRASE, language, n, [p.pk for p in posts])],
+    )  # fmt: skip
+
+
+def posts_source(**areas):
+    return FakeSource(POST_SOURCE, {f"{POST_SOURCE}:{lang}": result for lang, result in areas.items()})
+
+
+def own_team(score=80, roles=("Associate Product Manager",), **kw):
+    answer = {
+        "hirer": "own_team", "roles": list(roles), "company": "Kestrel Payments", "location": "Amsterdam, Netherlands",
+        "seniority": "junior", "score": score, "reason": "Hires for her own team.", "flags": [], "start_date": "",
+        "deadline": "",
+    }  # fmt: skip
+    answer.update(kw)
+    return answer
+
+
+def other_hirer(hirer, reason="Recruits for a client.", score=0):
+    return {"hirer": hirer, "roles": ["Analyst"], "company": "", "location": "", "seniority": "unknown",
+            "score": score, "reason": reason, "flags": [], "start_date": "", "deadline": ""}  # fmt: skip
+
+
+class PostsProvider:
+    """Answers job prompts as FakeProvider does and post prompts from `readings` (by pk); records each prompt."""
+
+    def __init__(self, readings=None, scores=None):
+        self.readings = readings or {}
+        self._jobs = FakeProvider(scores)
+        self.prompts = []
+
+    def complete(self, prompt):
+        self.prompts.append(prompt)
+        if "<posts>\n" not in prompt:
+            return self._jobs.complete(prompt)
+        posts = json.loads(prompt.split("<posts>\n", 1)[1].rsplit("\n</posts>", 1)[0])
+        return json.dumps([{"id": p["id"], **self.readings[p["id"]]} for p in posts if p["id"] in self.readings])
+
+    def post_prompts(self):
+        return [p for p in self.prompts if "<posts>\n" in p]
+
+
+def _in_any_view(db, pk):
+    views = [s.value for s in Status] + ["archived", "below"]
+    return any(row.pk == pk for view in views for row in db.jobs_view(view))
+
+
+def test_posts_pass_the_filter_step(db):
+    settings = Settings()
+    settings.filters.languages = ["en"]
+    first, second, german = make_post("1"), make_post("2", author="tomas-brandt"), make_post("3", text=GERMAN_POST)
+    events = []
+    make_pipeline(
+        db, [posts_source(en=posts_found(first, second, german))], provider=PostsProvider(), settings=settings,
+        on_event=events.append,
+    ).run()  # fmt: skip
+    # Empty title, company and place: no excluded place, no excluded title, and two posts are not duplicates.
+    assert db.get(first.pk).state == JobState.SCRAPED and db.get(second.pk).state == JobState.SCRAPED
+    assert db.get(german.pk).state == JobState.EXCLUDED
+    filtered = final_events(events)["filter"].message
+    assert filtered == "2 new · 0 duplicates · 0 excluded places · 1 in another language"
+
+
+def test_jobs_and_posts_get_their_own_prompts(db):
+    job, post = make_job(job_id="1", title="Product Analyst"), make_post("2")
+    provider = PostsProvider({post.pk: own_team()}, scores={job.pk: 90})
+    s = make_pipeline(db, [FakeSource("linkedin", {"linkedin:EEA": ok(job)}), posts_source(en=posts_found(post))],
+                      provider=provider).run()  # fmt: skip
+    assert len(provider.prompts) == 2
+    jobs_prompt, posts_prompt = provider.prompts
+    assert "<jobs>" in jobs_prompt and "<posts>" not in jobs_prompt
+    assert "<posts>" in posts_prompt and "<jobs>" not in posts_prompt
+    assert db.get(job.pk).score == 90 and db.get(post.pk).score == 80
+    assert s.counts["scored"] == 2 and s.counts["kept"] == 2
+
+
+def test_the_cap_on_jobs_per_run_counts_posts_too(db):
+    settings = Settings()
+    settings.scoring.max_jobs_per_run = 1
+    job, post = make_job(job_id="1", title="Product Analyst"), make_post("2")
+    provider, events = PostsProvider({post.pk: own_team()}), []
+    make_pipeline(db, [FakeSource("linkedin", {"linkedin:EEA": ok(job)}), posts_source(en=posts_found(post))],
+                  provider=provider, settings=settings, on_event=events.append).run()  # fmt: skip
+    assert provider.post_prompts() == [] and len(provider.prompts) == 1
+    assert db.get(post.pk).state == JobState.SCRAPED
+    assert final_events(events)["score"].message == "1 of 1 scored · 1 will be retried next run"
+
+
+def test_own_team_post_becomes_a_lead(db):
+    good, weak = make_post("1"), make_post("2", author="tomas-brandt")
+    provider = PostsProvider({good.pk: own_team(80), weak.pk: own_team(40, roles=[], seniority="unknown")})
+    s = make_pipeline(db, [posts_source(en=posts_found(good, weak))], provider=provider).run()
+    lead = db.get(good.pk)
+    assert (lead.title, lead.company, lead.location) == ("Associate Product Manager", "Kestrel Payments",
+                                                         "Amsterdam, Netherlands")  # fmt: skip
+    assert lead.employment_type == "Junior" and lead.score == 80 and lead.reason == "Hires for her own team."
+    assert lead.state == JobState.KEPT and lead.dedup_key == "post|mara-lindqvist|associate product manager"
+    low = db.get(weak.pk)
+    assert low.title == "Role not named" and low.state == JobState.BELOW_THRESHOLD
+    assert s.counts["scored"] == 2 and s.counts["kept"] == 1 and s.counts["below"] == 1
+    assert s.counts["posts_not_own_team"] == 0
+
+
+def test_other_hirers_are_set_aside_and_never_read_again(db):
+    agency, news = make_post("1"), make_post("2", author="tomas-brandt")
+    readings = {agency.pk: other_hirer("agency", score=75), news.pk: other_hirer("not_hiring", reason="")}
+    found = posts_source(en=posts_found(agency, news))
+    s = make_pipeline(db, [found], provider=PostsProvider(readings)).run()
+    assert db.get(agency.pk).state == JobState.EXCLUDED  # a score on another hirer's post is ignored
+    assert db.get(agency.pk).reason == "Recruits for a client."
+    assert db.get(news.pk).state == JobState.EXCLUDED and db.get(news.pk).reason == "Not from the hiring team"
+    assert not _in_any_view(db, agency.pk) and not _in_any_view(db, news.pk)
+    assert s.counts["posts_not_own_team"] == 2 and s.counts["kept"] == 0 and s.counts["below"] == 0
+    again = PostsProvider(readings)
+    s2 = make_pipeline(db, [posts_source(en=posts_found(agency, news))], provider=again).run()
+    assert again.post_prompts() == [] and s2.counts["posts_not_own_team"] == 0
+    assert s2.counts["billed_linkedin_posts"] == 2  # bought again, read never again
+
+
+def test_lead_in_an_excluded_place_is_excluded(db):
+    settings = Settings()
+    settings.filters.excluded_countries = ["Switzerland"]
+    post = make_post("1")
+    provider = PostsProvider({post.pk: own_team(90, location="Zurich, Switzerland")})
+    s = make_pipeline(db, [posts_source(en=posts_found(post))], provider=provider, settings=settings).run()
+    row = db.get(post.pk)
+    assert row.state == JobState.EXCLUDED and row.reason == "Excluded place"
+    assert s.counts["excluded"] == 1 and s.counts["kept"] == 0 and not _in_any_view(db, post.pk)
+
+
+def test_invalid_hirer_retried_once_then_waits(db):
+    post = make_post("1")
+    provider = PostsProvider({post.pk: own_team(hirer="maybe")})
+    s = make_pipeline(db, [posts_source(en=posts_found(post))], provider=provider).run()
+    assert len(provider.post_prompts()) == 2  # asked again once
+    assert db.get(post.pk).state == JobState.SCRAPED
+    assert s.counts["failed_scoring"] == 1 and s.counts["scored"] == 0
+
+
+def test_lead_and_job_with_same_title_both_stay(db):
+    job = make_job(job_id="1", title="Associate Product Manager", company="Kestrel Payments",
+                   location="Amsterdam, Netherlands")  # fmt: skip
+    post = make_post("2")
+    provider = PostsProvider({post.pk: own_team(90)}, scores={job.pk: 90})
+    s = make_pipeline(db, [FakeSource("linkedin", {"linkedin:EEA": ok(job)}), posts_source(en=posts_found(post))],
+                      provider=provider).run()  # fmt: skip
+    assert db.get(job.pk).state == JobState.KEPT and db.get(post.pk).state == JobState.KEPT
+    assert s.counts["duplicates"] == 0
+
+
+def test_two_posts_by_one_author_same_roles_become_one(db):
+    first, second = make_post("1"), make_post("2")
+    provider = PostsProvider({first.pk: own_team(85), second.pk: own_team(80)})
+    s = make_pipeline(db, [posts_source(en=posts_found(first, second))], provider=provider).run()
+    assert {db.get(first.pk).state, db.get(second.pk).state} == {JobState.KEPT, JobState.DUPLICATE}
+    assert s.counts["duplicates"] == 1
+
+
+def test_limit_error_stops_posts_with_other_apify_sources(db):
+    limit = ApifyError(LIMIT_MESSAGE, kind="limit")
+    linkedin = FakeSource("linkedin", {"linkedin:EEA": AreaResult([], 0, False, limit)})
+    posts = posts_source(en=posts_found(make_post("1")))
+    events = []
+    make_pipeline(db, [linkedin, posts], provider=PostsProvider(), on_event=events.append).run()
+    assert posts.calls == []
+    assert "posts" not in final_events(events)["score"].data  # the source never ran
+
+
+def test_build_pipeline_wires_posts(db):
+    s = Settings()
+    s.linkedin.enabled = False
+    s.scoring.provider = "ollama"
+    s.linkedin_posts.enabled = True
+    s.linkedin_posts.queries = [PHRASE]
+    s.filters.languages = ["it", "de", "en"]
+    with pytest.raises(ConfigError, match=r"^Add your Apify token first\.$"):
+        build_pipeline(s, Secrets(), db, "p")
+    with build_pipeline(s, Secrets(apify_token="t"), db, "p") as p:
+        (source,) = p._sources
+        assert isinstance(source, LinkedInPostsSource)
+        assert source._languages == languages_for(s.filters.languages) == ["en", "it"]
+    s.filters.languages = ["de"]  # neither English nor Italian: nothing to search
+    with build_pipeline(s, Secrets(), db, "p") as p:
+        assert p._sources == []
+    s.filters.languages = ["en"]
+    with build_pipeline(s, Secrets(), db, "p", for_rescore=True) as p:  # a re-score never searches
+        assert p._sources == []
+
+
+def test_posts_come_after_the_other_apify_sources(db):
+    s = Settings()
+    s.scoring.provider = "ollama"
+    s.linkedin.keywords, s.linkedin.regions = ["product analyst"], ["EEA"]
+    s.linkedin_posts.enabled = True
+    s.linkedin_posts.queries = [PHRASE]
+    s.wttj.enabled = True
+    s.wttj.queries = ["AI engineer"]
+    s.careers.enabled = True
+    s.careers.pages = ["https://jobs.ashbyhq.com/example-labs"]
+    with build_pipeline(s, Secrets(apify_token="t"), db, "p") as p:
+        names = [src.name for src in p._sources]
+    assert names.index("wttj") < names.index(POST_SOURCE) < names.index("careers")
+
+
+def test_same_post_from_two_searches(db):
+    post = make_post("1")
+    events = []
+    s = make_pipeline(
+        db, [posts_source(en=posts_found(post), it=posts_found(post, language="it"))],
+        provider=PostsProvider({post.pk: own_team(85)}), on_event=events.append, now=lambda: T1,
+    ).run()  # fmt: skip
+    assert [r.pk for r in db.jobs_view("to_review")] == [post.pk]  # stored once
+    assert s.counts["billed_linkedin_posts"] == 2 and s.cost_usd == pytest.approx(2 * 0.0007)
+    posts = final_events(events)["score"].data["posts"]
+    assert posts["found"] == 2 and posts["seen_before"] == 0 and posts["scored"] == 1
+    yields = [(y["language"], y["from_team"], y["at_or_above"]) for y in posts["searches"]]
+    assert yields == [("en", 1, 1), ("it", 1, 1)]
+
+
+def test_score_step_data_and_message(db):
+    lead, agency = make_post("1"), make_post("2", author="tomas-brandt")
+    readings = {lead.pk: own_team(85), agency.pk: other_hirer("agency")}
+    found = posts_found(lead, agency, set_aside={"recruiters": 2, "company pages": 1})
+    events = []
+    s = make_pipeline(db, [posts_source(en=found)], provider=PostsProvider(readings), on_event=events.append).run()
+    score = final_events(events)["score"]
+    assert score.message == "2 of 2 scored · 1 post not from the hiring team"
+    assert score.data["posts"] == {
+        "found": 5,
+        "set_aside": {"recruiters": 2, "company pages": 1},
+        "seen_before": 0,
+        "not_own_team": {"in_house": 0, "agency": 1, "aggregator": 0, "not_hiring": 0},
+        "scored": 1,
+        "searches": [
+            {"phrase": PHRASE, "language": "en", "found": 5, "passed": 2, "from_team": 1, "at_or_above": 1,
+             "waiting": 0, "min_score": 70},
+        ],
+    }  # fmt: skip
+    assert funnel_line(score.data["posts"]) == (
+        "LinkedIn posts: 5 found, 1 company page, 2 recruiters, 1 not from the hiring team, 1 scored"
+    )
+    assert s.counts["posts_set_aside"] == 3 and s.counts["posts_not_own_team"] == 1
+    assert set(s.counts) == set(COUNT_KEYS)
+    assert {"billed_linkedin_posts", "posts_set_aside", "posts_not_own_team", "emails_looked_up",
+            "emails_found"} <= set(COUNT_KEYS)  # fmt: skip
+
+    # A later run buys both posts again: they are seen before and read never again.
+    events.clear()
+    make_pipeline(db, [posts_source(en=posts_found(lead, agency))], provider=PostsProvider(readings),
+                  on_event=events.append).run()  # fmt: skip
+    again = final_events(events)["score"]
+    assert again.message == "0 of 0 scored"
+    assert again.data["posts"]["seen_before"] == 2 and again.data["posts"]["scored"] == 0
+    assert again.data["posts"]["searches"][0]["from_team"] == 1  # counted with the state it already has
+
+    # A run without the posts source has no posts in its Score step.
+    events.clear()
+    make_pipeline(db, [], on_event=events.append).run()
+    assert "posts" not in final_events(events)["score"].data
+
+
+def test_a_post_not_read_yet_shows_as_waiting(db):
+    settings = Settings()
+    settings.scoring.max_jobs_per_run = 1
+    first, second = make_post("1"), make_post("2", author="tomas-brandt")
+    events = []
+    make_pipeline(db, [posts_source(en=posts_found(first, second))], provider=PostsProvider({first.pk: own_team()}),
+                  settings=settings, on_event=events.append).run()  # fmt: skip
+    (entry,) = final_events(events)["score"].data["posts"]["searches"]
+    assert (entry["from_team"], entry["waiting"]) == (1, 1)
+
+
+def test_rescore_uses_the_post_prompt(db, respx_mock):
+    dropped, kept = make_post("1"), make_post("2", author="tomas-brandt")
+    for post, page in ((dropped, "page-1"), (kept, "page-2")):
+        db.insert_scraped([post], {post.pk: "||"})
+        reading = PostReading(post.pk, "own_team", ["Analyst"], "Kestrel Payments", "Amsterdam", "junior", 85,
+                              "Fits.", [], "", "")  # fmt: skip
+        db.save_post_reading(reading, "Analyst", 70, f"post|{page}|analyst")
+        db.mark_delivery(post.pk, "notion", "delivered", external_id=page, pushed_status=Status.TO_REVIEW)
+        db.mark_delivery(post.pk, "webhook", "delivered", pushed_status=Status.TO_REVIEW)
+    respx_mock.post(f"{NOTION_API}/databases/{DB_ID}/query").respond(
+        200, json={"results": [_notion_page("page-1", "To review"), _notion_page("page-2", "To review")],
+                   "has_more": False},
+    )  # fmt: skip
+    archive = respx_mock.patch(f"{NOTION_API}/pages/page-1").respond(200, json={"id": "page-1"})
+    update = respx_mock.patch(f"{NOTION_API}/pages/page-2").respond(200, json={"id": "page-2"})
+    hook = respx_mock.post(HOOK_URL).respond(200)
+    settings = _notion_settings()
+    settings.scoring.send_below_threshold = True  # a post set aside leaves the outputs all the same
+    provider = PostsProvider({dropped.pk: other_hirer("not_hiring", reason="Shares a conference talk."),
+                              kept.pk: own_team(95, roles=["Product Analyst"])})  # fmt: skip
+    events = []
+    s = make_pipeline(
+        db, [], provider=provider, settings=settings, on_event=events.append,
+        notion=NotionClient("tok", httpx.Client(), sleep=no_sleep),
+        webhook=WebhookOutput(HOOK_URL, httpx.Client(), sleep=no_sleep),
+    ).rescore()  # fmt: skip
+
+    assert s.status == "done"
+    assert len(provider.prompts) == 1 and "<posts>" in provider.prompts[0] and "<jobs>" not in provider.prompts[0]
+    gone = db.get(dropped.pk)
+    assert gone.state == JobState.EXCLUDED and gone.reason == "Shares a conference talk."
+    assert not _in_any_view(db, dropped.pk)
+    assert json.loads(archive.calls[0].request.content) == {"archived": True}
+    assert db.get_delivery(dropped.pk, "notion")["external_id"] is None
+    assert db.get(kept.pk).title == "Product Analyst" and db.get(kept.pk).score == 95
+    assert update.call_count == 1  # re-sent as a re-scored job is
+    assert hook.call_count == 1 and json.loads(hook.calls[0].request.content)["id"] == kept.pk
+    assert s.counts["posts_not_own_team"] == 1
+    assert s.counts["emails_looked_up"] == 0 and s.counts["emails_found"] == 0
+    score = final_events(events)["score"]
+    assert score.message.startswith("2 of 2 scored · 1 post not from the hiring team")
+    assert "posts" not in score.data  # a re-score searches nothing

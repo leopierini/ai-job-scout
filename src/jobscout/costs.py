@@ -7,6 +7,7 @@ import httpx
 
 from jobscout.closed import BATCH_SIZE, JOB_PRICE_USD, RUN_FEE_USD
 
+from jobscout.models import POST_SOURCE
 from jobscout.settings import ApifyBoardSettings, Settings
 from jobscout.startup_places import apply_shared
 from jobscout.sources.indeed import searches as indeed_searches
@@ -15,7 +16,7 @@ LIMITS_URL = "https://api.apify.com/v2/users/me/limits"
 
 # Job boards searched through an Apify actor with ApifyBoardSettings; each bills per result.
 APIFY_BOARDS = ("wttj", "wellfound", "yc", "atsindex")
-PAID_SOURCES = ("linkedin", "indeed", *APIFY_BOARDS)
+PAID_SOURCES = ("linkedin", "indeed", *APIFY_BOARDS, POST_SOURCE)
 # What an actor charges each time it starts, on top of its results (Wellfound's default actor, checked 2026-11-12).
 START_FEES_USD = {"wellfound": 0.005}
 
