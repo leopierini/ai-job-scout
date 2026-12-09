@@ -35,6 +35,7 @@ def job_payload(row: JobRow) -> dict:
         "recruiter": row.recruiter,
         "recruiter_title": row.recruiter_title,
         "recruiter_url": row.recruiter_url,
+        "recruiter_email": row.recruiter_email,
         "keyword": row.keyword,
     }
 

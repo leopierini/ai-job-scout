@@ -32,6 +32,7 @@ PROPERTIES: dict = {
     "Deadline": {"date": {}},
     "Job URL": {"url": {}},
     "Recruiter Contact": {"url": {}},
+    "Recruiter Email": {"email": {}},
 }
 
 _STATUS_BY_LABEL = {label: status for status, label in STATUS_LABELS.items()}
@@ -83,7 +84,7 @@ def _flag_names(flags: list[str]) -> list[str]:
     return names
 
 
-def _page_properties(row: JobRow) -> dict:
+def _page_properties(row: JobRow, include_email: bool = True) -> dict:
     props: dict = {
         "Title": {"title": [{"text": {"content": _text(row.title or "Untitled")}}]},
         "Company": _rich_text(row.company),
@@ -106,6 +107,8 @@ def _page_properties(row: JobRow) -> dict:
         props["Job URL"] = {"url": row.url}
     if row.recruiter_url:
         props["Recruiter Contact"] = {"url": row.recruiter_url}
+    if row.recruiter_email and include_email:
+        props["Recruiter Email"] = {"email": row.recruiter_email}
     return props
 
 
@@ -141,6 +144,8 @@ class NotionClient:
         self._client = client
         self._sleep = sleep
         self._used = False
+        # Off for the rest of a run when the database couldn't get its email property (see `ensure_email_property`).
+        self.include_email = True
 
     def _call(self, method: str, path: str, body: dict | None = None, *, retry_on_timeout: bool = True) -> dict:
         if self._used:
@@ -172,18 +177,26 @@ class NotionClient:
 
     def create_page(self, database_id: str, row: JobRow) -> str:
         """Add a job as a page and return its id. Not retried on a timeout: it could create a duplicate."""
-        body = {"parent": {"database_id": database_id}, "properties": _page_properties(row)}
+        body = {"parent": {"database_id": database_id}, "properties": _page_properties(row, self.include_email)}
         return self._call("POST", "/pages", body, retry_on_timeout=False)["id"]
+
+    def ensure_email_property(self, database_id: str) -> None:
+        """Add the "Recruiter Email" property to a database made before it existed. Raises `NotionError`."""
+        self._call("PATCH", f"/databases/{database_id}", {"properties": {"Recruiter Email": {"email": {}}}})
 
     def update_status(self, page_id: str, status: Status) -> None:
         body = {"properties": {"Status": {"select": {"name": STATUS_LABELS[status]}}}}
         self._call("PATCH", f"/pages/{page_id}", body)
 
     def update_page(self, page_id: str, row: JobRow) -> None:
-        """Push a new score (fit score, reason, flags, dates) and the status; values now empty are cleared."""
-        props = _page_properties(row)
+        """Push a new score (fit score, reason, flags, dates), the status, the lead's title, company, location
+        and email (when it has one); values now empty are cleared."""
+        props = _page_properties(row, self.include_email)
         body = {
             "properties": {
+                "Title": props["Title"],
+                "Company": props["Company"],
+                "Location": props["Location"],
                 "Fit Score": {"number": row.score},
                 "Reason": props["Reason"],
                 "Flags": props["Flags"],
@@ -192,6 +205,8 @@ class NotionClient:
                 "Deadline": props.get("Deadline", {"date": None}),
             }
         }
+        if "Recruiter Email" in props:
+            body["properties"]["Recruiter Email"] = props["Recruiter Email"]
         self._call("PATCH", f"/pages/{page_id}", body)
 
     def archive_page(self, page_id: str) -> None:

@@ -8,7 +8,7 @@ from jobscout.models import STATUS_LABELS, JobRow
 
 CSV_COLUMNS = [
     "Fit score", "Title", "Company", "Location", "Salary", "Status", "Reason", "Flags", "Starts", "Deadline",
-    "Posted", "Source", "Job URL", "Recruiter", "Recruiter title", "Recruiter contact", "Keyword", "Job ID",
+    "Posted", "Source", "Job URL", "Recruiter", "Recruiter title", "Recruiter contact", "Recruiter email", "Keyword", "Job ID",
 ]  # fmt: skip
 
 
@@ -39,6 +39,7 @@ def _text_cells(row: JobRow) -> list[str]:
         row.recruiter,
         row.recruiter_title,
         row.recruiter_url,
+        row.recruiter_email,
         row.keyword,
         row.pk,
     ]

@@ -1764,13 +1764,14 @@ def test_email_before_first_webhook_send(db, respx_mock):
         seen.append(db.get(json.loads(request.content)["id"]).recruiter_email)
         return httpx.Response(200)
 
-    respx_mock.post(HOOK_URL).mock(side_effect=send)
+    hook = respx_mock.post(HOOK_URL).mock(side_effect=send)
     make_pipeline(
         db, [], settings=email_settings(), apify=FakeApify(found("mara-lindqvist")),
         webhook=WebhookOutput(HOOK_URL, httpx.Client(), sleep=no_sleep),
     ).run()  # fmt: skip
     assert seen == ["mara@kestrel.example"]
     assert db.get_delivery(pk, "webhook")["state"] == "delivered"
+    assert json.loads(hook.calls[0].request.content)["recruiter_email"] == "mara@kestrel.example"
 
 
 def test_late_email_requeues_outputs(db, respx_mock):
@@ -1784,6 +1785,7 @@ def test_late_email_requeues_outputs(db, respx_mock):
     )  # fmt: skip
     update = respx_mock.patch(f"{NOTION_API}/pages/page-1").respond(200, json={"id": "page-1"})
     untouched = respx_mock.patch(f"{NOTION_API}/pages/page-2").respond(200, json={"id": "page-2"})
+    respx_mock.patch(f"{NOTION_API}/databases/{DB_ID}").respond(200, json={})
     hook = respx_mock.post(HOOK_URL).respond(200)
     s = make_pipeline(
         db, [], settings=_notion_settings(), apify=FakeApify(found("mara-lindqvist")),
@@ -1795,6 +1797,77 @@ def test_late_email_requeues_outputs(db, respx_mock):
     assert update.call_count == 1 and untouched.call_count == 0
     d = db.get_delivery(late, "notion")
     assert (d["state"], d["external_id"]) == ("delivered", "page-1")  # the same page, updated
+    assert json.loads(update.calls[0].request.content)["properties"]["Recruiter Email"] == {
+        "email": "mara@kestrel.example"
+    }
+
+
+def notion_email_leads(db, respx_mock, *, with_email=("mara-lindqvist", "tomas-varga"), without=()):
+    """Kept leads for Notion: those in `with_email` already have a work email. Returns (pks, calls, pages route)."""
+    pks = []
+    for i, author in enumerate((*with_email, *without), 1):
+        pk = stored_lead(db, str(i), author)
+        if author in with_email:
+            db.set_email_checked(pk, f"{author.split('-')[0]}@kestrel.example")
+        pks.append(pk)
+    calls = []
+
+    def page(request):
+        calls.append("page")
+        return httpx.Response(200, json={"id": f"page-{len(calls)}"})
+
+    def database(request):
+        calls.append("database")
+        return httpx.Response(200, json={})
+
+    respx_mock.post(f"{NOTION_API}/databases/{DB_ID}/query").respond(200, json={"results": [], "has_more": False})
+    respx_mock.post(f"{NOTION_API}/pages").mock(side_effect=page)
+    ensure = respx_mock.patch(f"{NOTION_API}/databases/{DB_ID}").mock(side_effect=database)
+    return pks, calls, ensure
+
+
+def run_with_notion(db, **kw):
+    return make_pipeline(
+        db, [], settings=_notion_settings(), notion=NotionClient("tok", httpx.Client(), sleep=no_sleep), **kw
+    ).run()
+
+
+def test_notion_email_property_ensured_once_before_the_first_send(db, respx_mock):
+    pks, calls, ensure = notion_email_leads(db, respx_mock)
+    s = run_with_notion(db)
+    assert ensure.call_count == 1
+    assert calls == ["database", "page", "page"]
+    assert all(db.get_delivery(pk, "notion")["state"] == "delivered" for pk in pks)
+    assert s.counts["delivered"] == 2 and s.counts["delivery_failed"] == 0
+
+
+def test_notion_email_property_not_ensured_when_no_row_has_an_email(db, respx_mock):
+    pks, calls, ensure = notion_email_leads(db, respx_mock, with_email=(), without=("mara-lindqvist",))
+    run_with_notion(db)
+    assert ensure.call_count == 0 and calls == ["page"]
+
+
+def test_notion_email_property_not_ensured_when_notion_is_off(db, respx_mock):
+    notion_email_leads(db, respx_mock)
+    hook = respx_mock.post(HOOK_URL).respond(200)
+    make_pipeline(db, [], webhook=WebhookOutput(HOOK_URL, httpx.Client(), sleep=no_sleep)).run()
+    assert hook.call_count == 2
+    assert not any(c.request.url.path.startswith("/v1/databases") for c in respx_mock.calls)
+
+
+def test_failed_email_property_leaves_emails_out_and_fails_no_delivery(db, respx_mock):
+    pks, calls, ensure = notion_email_leads(db, respx_mock)
+    ensure.mock(return_value=httpx.Response(403, json={}))
+    events = []
+    s = run_with_notion(db, on_event=events.append)
+    assert ensure.call_count == 1
+    pages = [c for c in respx_mock.calls if c.request.url.path == "/v1/pages"]
+    assert len(pages) == 2
+    assert all("Recruiter Email" not in json.loads(c.request.content)["properties"] for c in pages)
+    assert all(db.get_delivery(pk, "notion")["state"] == "delivered" for pk in pks)
+    assert s.counts["delivered"] == 2 and s.counts["delivery_failed"] == 0
+    assert final_events(events)["save"].message.endswith(" · emails left out of Notion this run")
+    assert all(db.get(pk).recruiter_email for pk in pks)  # still stored, and in the CSV and the webhook
 
 
 def test_status_changed_before_save_is_skipped(db):

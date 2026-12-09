@@ -528,9 +528,16 @@ class Pipeline(StepRunner):
             # The webhook gets each job once; only Notion follows status changes.
             for row in self._db.deliveries_needed(sync.WEBHOOK, include_below, sync_status=False):
                 sends.append(lambda row=row: sync.deliver_webhook(self._db, hook, row))
+        email_left_out = False
         if self._notion is not None and not self._notion_blocked:
             notion, database_id = self._notion, self._settings.outputs.notion.database_id
-            for row in self._db.deliveries_needed(sync.NOTION, include_below):
+            notion_rows = self._db.deliveries_needed(sync.NOTION, include_below)
+            if any(row.recruiter_email for row in notion_rows):
+                try:  # once per run, before the first send: an older database may lack the email property
+                    notion.ensure_email_property(database_id)
+                except NotionError:
+                    notion.include_email, email_left_out = False, True
+            for row in notion_rows:
                 sends.append(lambda row=row: sync.deliver_notion(self._db, notion, database_id, row))
         delivered = failed = 0
 
@@ -554,6 +561,8 @@ class Pipeline(StepRunner):
             final += f" · {email_note}"
         if csv_note:
             final += f" · {csv_note}"
+        if email_left_out:
+            final += " · emails left out of Notion this run"
         return StepResult(final, done=delivered + failed, total=len(sends))
 
     def _look_up_emails(self) -> str:
