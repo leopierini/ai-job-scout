@@ -1,12 +1,13 @@
 """A work email for the best hiring-post leads: one run of a LinkedIn profile actor per Save.
 
-The actor's output is read tolerantly: an item is matched to a lead by the profile slug in any of its links or
-identifiers, and its addresses are read under any key whose name contains "email" (a string, a list of strings
-or a list of objects). Only work addresses are kept: a free-mail domain is discarded.
+The actor returns one item per profile. It is matched to a lead by the slug of its own profile link only
+(`linkedinUrl`, `publicIdentifier`, `originalQuery`): the other links in an item belong to other people. Its
+addresses are the objects of `emails` ({"email", "deliverable", "free", "status", "qualityScore", ...}); a plain
+string or a list of strings (and a top-level `email` string) are read too, in case the actor's shape drifts. Only
+work addresses that can be delivered are kept.
 """
 
 import re
-from collections.abc import Iterator
 from typing import Protocol
 from urllib.parse import unquote
 
@@ -27,9 +28,6 @@ _FREE_LIVE = re.compile(r"live\.(?:[a-z]{2,3}|(?:co|com)\.[a-z]{2})")  # live.co
 # A plain address only: nothing that could carry a query (?subject=) into a mailto: link or Notion.
 _ADDRESS = re.compile(r"[a-z0-9._%+-]+@(?:[a-z0-9-]+\.)+[a-z]{2,}", re.IGNORECASE)
 _SLUG = re.compile(r"/in/([^/?#\s]+)", re.IGNORECASE)
-_IDENTIFIER_KEYS = {"publicidentifier", "public_identifier", "publicid", "identifier", "username", "vanityname"}
-_WORK_TYPES = ("work", "professional", "business")
-_MAX_DEPTH = 6  # how deep addresses are looked for in an item; real items are two or three levels deep
 
 
 class Actor(Protocol):
@@ -48,70 +46,63 @@ def is_free_mail(address: str) -> bool:
 
 
 def work_email(item: dict) -> str:
-    """The item's best work address, trimmed and lower-cased; "" when it has none (or only personal ones).
+    """The item's best work address, trimmed and lower-cased; "" when it has none to use.
 
-    A work-typed address comes before an untyped one and a personal-typed one last; then the more confident;
-    then the first given."""
-    found = [(a, kind, conf) for a, kind, conf in _addresses(item, False, "", None, 0) if not is_free_mail(a)]
+    Left out: an address the actor calls free (or whose domain is a free-mail one), one it calls undeliverable or
+    invalid. Of the rest a "valid" one comes first, then the higher qualityScore, then the first given."""
+    found = [e for e in _entries(item.get("email")) + _entries(item.get("emails")) if _usable(e)]
     if not found:
         return ""
-    rank = {"work": 0, "": 1, "personal": 2}
-    best = min(enumerate(found), key=lambda e: (rank[e[1][1]], -(e[1][2] if e[1][2] is not None else -1.0), e[0]))
+    best = min(enumerate(found), key=lambda e: (e[1][1] != "valid", -e[1][2], e[0]))
     return best[1][0]
 
 
-def _addresses(
-    value: object, under_email: bool, kind: str, confidence: float | None, depth: int
-) -> Iterator[tuple[str, str, float | None]]:
-    """(address, "work" | "personal" | "", confidence) for every address under a key that names an email."""
-    if depth > _MAX_DEPTH:
-        return
-    if isinstance(value, str):
-        address = value.strip().lower()
-        if under_email and _ADDRESS.fullmatch(address):
-            yield address, kind, confidence
-    elif isinstance(value, list):
-        for v in value:
-            yield from _addresses(v, under_email, kind, confidence, depth + 1)
-    elif isinstance(value, dict):
-        kind = _kind(value.get("type")) or kind
-        confidence = _confidence(value.get("confidence"), confidence)
-        for key, v in value.items():
-            name = str(key).lower()
-            yield from _addresses(v, under_email or "email" in name, _kind(name) or kind, confidence, depth + 1)
+def _entries(value: object) -> list[tuple[str, str, float, bool]]:
+    """(address, status, quality, ok) for each address in a string, a list of strings or a list of the actor's
+    objects. `ok` is False for an entry the actor flags as free-mail or not deliverable. Anything else: none."""
+    if isinstance(value, str | dict):
+        value = [value]
+    if not isinstance(value, list):
+        return []
+    entries = []
+    for v in value:
+        fields = v if isinstance(v, dict) else {"email": v}
+        raw = fields.get("email")
+        address = raw.strip().lower() if isinstance(raw, str) else ""
+        if not _ADDRESS.fullmatch(address):
+            continue
+        status = fields.get("status")
+        status = status.strip().lower() if isinstance(status, str) else ""
+        ok = fields.get("free") is not True and fields.get("deliverable") is not False and status != "invalid"
+        entries.append((address, status, _quality(fields.get("qualityScore")), ok))
+    return entries
 
 
-def _kind(label: object) -> str:
-    """"work" or "personal" from an entry's type ("Work", "professional") or a key ("workEmail"); else ""."""
-    if not isinstance(label, str):
-        return ""
-    label = label.lower()
-    if any(w in label for w in _WORK_TYPES):
-        return "work"
-    return "personal" if "personal" in label or "private" in label else ""
+def _usable(entry: tuple[str, str, float, bool]) -> bool:
+    return entry[3] and not is_free_mail(entry[0])
 
 
-def _confidence(value: object, default: float | None) -> float | None:
+def _quality(value: object) -> float:
+    """The actor's qualityScore as a number; -1 when absent or not a number (below every real score)."""
     if isinstance(value, bool) or not isinstance(value, int | float | str):
-        return default
+        return -1.0
     try:
         return float(value)
     except ValueError:
-        return default
+        return -1.0
 
 
 def _item_slugs(item: dict) -> set[str]:
-    """The profile slugs an item names: in any link of its own or of a dict one level down, or an identifier."""
+    """The slugs of the profile an item is about: its own link, its identifier and the input that produced it.
+    Never a link found elsewhere in the item (related profiles, recommendations, free text)."""
     slugs: set[str] = set()
-    values = list(item.items())
-    values += [kv for v in item.values() if isinstance(v, dict) for kv in v.items()]
-    for key, value in values:
-        if not isinstance(value, str):
-            continue
-        if slug := profile_slug(value):
+    for key in ("linkedinUrl", "originalQuery"):
+        value = item.get(key)
+        if isinstance(value, str) and (slug := profile_slug(value)):
             slugs.add(slug)
-        elif str(key).lower() in _IDENTIFIER_KEYS and value.strip():
-            slugs.add(unquote(value).strip().lower())
+    identifier = item.get("publicIdentifier")
+    if isinstance(identifier, str) and identifier.strip():
+        slugs.add(profile_slug(identifier) or unquote(identifier).strip().lower())
     return slugs
 
 
