@@ -305,7 +305,7 @@ def test_database_persists_and_sets_pragmas(jobscout_home):
     d = Database(path)
     j = make_job(job_id="1")
     d.insert_scraped([j], {j.pk: "k"})
-    assert d._conn.execute("PRAGMA user_version").fetchone()[0] == 3
+    assert d._conn.execute("PRAGMA user_version").fetchone()[0] == 4
     assert d._conn.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
     d.close()
     d2 = Database(path)
@@ -338,6 +338,39 @@ def test_older_database_gains_new_columns(jobscout_home):
     row = d.get(j.pk)
     assert row.restored is False and row.salary == "EUR 30,000–36,000 a year"
     d.close()
+
+
+def test_version_3_database_gains_email_columns(jobscout_home):
+    import sqlite3
+
+    path = jobscout_home / "v3.db"
+    old = sqlite3.connect(path)
+    old.execute("CREATE TABLE jobs (pk TEXT PRIMARY KEY, source TEXT NOT NULL, job_id TEXT NOT NULL,"
+                " title TEXT NOT NULL, company TEXT NOT NULL, location TEXT NOT NULL, url TEXT NOT NULL,"
+                " description TEXT NOT NULL, posted TEXT NOT NULL, keyword TEXT NOT NULL, area TEXT NOT NULL,"
+                " recruiter TEXT NOT NULL DEFAULT '', recruiter_title TEXT NOT NULL DEFAULT '',"
+                " recruiter_url TEXT NOT NULL DEFAULT '', employment_type TEXT NOT NULL DEFAULT '',"
+                " salary TEXT NOT NULL DEFAULT '', state TEXT NOT NULL, status TEXT NOT NULL, score INTEGER,"
+                " reason TEXT NOT NULL DEFAULT '', flags TEXT NOT NULL DEFAULT '[]',"
+                " start_date TEXT NOT NULL DEFAULT '', deadline TEXT NOT NULL DEFAULT '', archived_reason TEXT,"
+                " restored INTEGER NOT NULL DEFAULT 0, dedup_key TEXT NOT NULL DEFAULT '',"
+                " first_seen_at TEXT NOT NULL, status_updated_at TEXT NOT NULL)")  # fmt: skip
+    old.execute("PRAGMA user_version = 3")
+    old.commit()
+    old.close()
+    d = Database(path)
+    columns = {r["name"] for r in d._conn.execute("PRAGMA table_info(jobs)")}
+    assert {"recruiter_email", "email_checked"} <= columns
+    assert d._conn.execute("PRAGMA user_version").fetchone()[0] == 4
+    d.close()
+
+
+def test_recruiter_email_round_trips(db):
+    j = make_job(job_id="1", recruiter_email="mara@kestrel.example")
+    db.insert_scraped([j], {j.pk: "k"})
+    row = db.get(j.pk)
+    assert row.recruiter_email == "mara@kestrel.example"
+    assert row.email_checked is False
 
 
 def test_usable_from_another_thread(db):

@@ -145,3 +145,11 @@ def test_shared_searches_round_trip_through_the_api(client):
 
 def test_jobgether_slugs_where_its_name_differs():
     assert formats(["lt", "cz", "gb"])["jobgether"] == ["republic-of-lithuania", "czechia", "united-kingdom"]
+
+
+def test_apply_shared_gives_posts_the_shared_searches_not_places():
+    s = Settings(startup_queries=["product builder"], startup_places=["it"])
+    out = apply_shared(s)
+    assert out.linkedin_posts.queries == ["product builder"]
+    s.linkedin_posts.queries = ["growth lead"]
+    assert apply_shared(s).linkedin_posts.queries == ["growth lead"]
