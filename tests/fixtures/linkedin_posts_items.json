@@ -106,13 +106,15 @@
     "authorType": "person"
   },
   {
-    "postUrl": 5,
+    "postUrl": "https://www.linkedin.com/posts/odd-fields_hiring-activity-7136400000222233334-gHiJ",
     "postUrn": {},
-    "text": 5,
+    "text": "We are hiring a product operations associate for my team, remote in Europe, and the post has odd fields all around.",
     "postedAt": [],
     "authorName": 7,
     "authorHeadline": {},
-    "authorLinkedinUrl": null,
-    "authorType": 3
+    "authorLinkedinUrl": "https://www.linkedin.com/in/odd-fields",
+    "authorType": "person",
+    "reactionCount": "many",
+    "commentCount": null
   }
 ]

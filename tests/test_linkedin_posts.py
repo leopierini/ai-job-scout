@@ -25,6 +25,7 @@ MARA, TOMAS, SUNNIVA, GIULIA = (
     "linkedin_posts:7136600000777788881",
     "linkedin_posts:7136500000333344445",
 )
+ODD = "linkedin_posts:7136400000222233334"  # the fixture's item with odd field types: still a Job
 
 
 def post(**fields):
@@ -161,6 +162,26 @@ def test_free_filters_drop_strong_signals():
     assert set_aside_reason(post()) is None
 
 
+def test_own_news_rules_keep_hiring_posts_that_use_the_same_words():
+    for text in (
+        "In my role I've ended up owning too much, so I'm hiring for my team: a product associate.",
+        "My role has ended up covering three products, which is why I'm hiring for my team.",
+        "I'm hiring for my team and we are open to working with people at the start of their career.",
+        "I'm hiring for my team. I'm open to work from anywhere in Europe for the right person.",
+        "I'm hiring for my team, open to work from anywhere in Europe for the right person.",
+        "Our client is open to work with juniors. I'm hiring for my team in Milan this autumn.",
+    ):
+        assert set_aside_reason(post(text=text)) is None, text
+    for text in (
+        "My role ended last week and I am looking for my next opportunity in product, " + "thanks " * 5,
+        "My role with Example Corp has ended, so " + "thanks " * 10,
+        "Update: I'm open to work in product roles across Europe, " + "thanks " * 5,
+        "Big news, #OpenToWork " + "thanks " * 10,
+        "I completed my internship at Example Corp last month, " + "thanks " * 5,
+    ):
+        assert set_aside_reason(post(text=text)) == "not about hiring", text
+
+
 def test_free_filters_keep_known_false_drops():
     assert set_aside_reason(post(authorHeadline="CPO | AI-first HR software")) is None
     assert set_aside_reason(post(text="Our client base is growing and I need a new teammate on my team.")) is None
@@ -197,14 +218,14 @@ def test_search_area_runs_one_actor_run_per_phrase():
     ]
     assert result.complete and result.error is None
     assert result.billed == 2 * len(ITEMS)
-    assert result.set_aside == {"company pages": 4, "recruiters": 2, "not about hiring": 2, "job lists": 2}
-    assert [j.pk for j in result.jobs] == [MARA, TOMAS, SUNNIVA, GIULIA]  # one Job per post across both phrases
+    assert result.set_aside == {"company pages": 2, "recruiters": 2, "not about hiring": 2, "job lists": 2}
+    assert [j.pk for j in result.jobs] == [MARA, TOMAS, SUNNIVA, GIULIA, ODD]  # one Job per post across both phrases
     assert result.searches == [
-        SearchYield(phrase, "en", len(ITEMS), [MARA, TOMAS, SUNNIVA, GIULIA])
+        SearchYield(phrase, "en", len(ITEMS), [MARA, TOMAS, SUNNIVA, GIULIA, ODD])
         for phrase in ("founder's associate", "product builder")
     ]
-    assert [j.keyword for j in result.jobs] == ["founder's associate"] * 4  # the first phrase that found it
-    assert calls == [(0, 2, 0), (1, 2, 4), (2, 2, 4)]
+    assert [j.keyword for j in result.jobs] == ["founder's associate"] * 5  # the first phrase that found it
+    assert calls == [(0, 2, 0), (1, 2, 5), (2, 2, 5)]
 
 
 def test_search_area_uses_the_daily_period_and_the_post_limit():

@@ -36,7 +36,9 @@ _RECRUITER_HEADLINE = re.compile(
     re.IGNORECASE,
 )
 _OWN_NEWS = re.compile(
-    r"\bmy role\b[^.\n]{0,80}?\bended\b|looking for my next opportunity|completed my internship|open to work",
+    r"\bmy role\b(?:\s+(?:at|with)\s+[^.,\n]{1,60}?)?\s+(?:has\s+|was\s+|just\s+)?ended\b(?!\s+up)"
+    r"|looking for my next opportunity|completed my internship"
+    r"|(?:\bi['\u2019]?m|\bi am)\s+open to work\b(?!\s+(?:from|with|on|across)\b)|#opentowork",
     re.IGNORECASE,
 )
 _SHORT_LINK = re.compile(r"lnkd\.in\b", re.IGNORECASE)
