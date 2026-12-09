@@ -576,20 +576,34 @@ class Pipeline(StepRunner):
             return ""
         if self._cancel.is_set():  # nothing paid for after a cancel; the send loop below stops the step
             return ""
+        # Free first: a link with no profile in it can never be matched, and a profile looked up before keeps
+        # that lookup's answer. Neither is sent (or paid for) again.
+        settled, rows = emails.settle(rows, emails.known_emails(self._db.checked_profiles()))
+        copied = self._store_emails(settled)
+        if not rows:
+            return f"{plural(copied, 'email')} found" if copied else ""
         self._emit("running", f"Looking up {plural(len(rows), 'email')}")
         try:
             found = emails.look_up(rows, self._apify)
         except ApifyError as exc:
-            return f"email lookup: {exc}"
-        self._email_cost += emails.profiles_sent(rows) * emails.EMAIL_PRICE_USD
+            return f"email lookup: {emails.lookup_error(exc)}"
+        self._email_cost += emails.profiles_sent(rows) * emails.EMAIL_PRICE_USD  # billed, answer or not
+        if not found:  # nothing usable came back: marking the leads would lose them for good
+            parts = [f"{plural(copied, 'email')} found"] if copied else []
+            return " · ".join([*parts, "email lookup: no usable answer from the actor; tried again next run"])
+        n = self._store_emails(found)
+        self._counts["emails_looked_up"] += len(found)
+        return f"{plural(n + copied, 'email')} found"
+
+    def _store_emails(self, found: dict[str, str]) -> int:
+        """Mark each lead as looked up with its email ("" for none); returns how many got one."""
         for pk, email in found.items():
             self._db.set_email_checked(pk, email)
             if email:
                 sync.requeue(self._db, pk)  # an output that already has the lead gets it again, with the email
         n = sum(1 for email in found.values() if email)
-        self._counts["emails_looked_up"] += len(found)
         self._counts["emails_found"] += n
-        return f"{plural(n, 'email')} found"
+        return n
 
 
 def build_pipeline(
@@ -645,10 +659,8 @@ def build_pipeline(
         raise ConfigError("The webhook is on but has no URL. Add one, or turn the webhook off.")
 
     check_closed_jobs = not for_rescore and settings.cleanup.enabled and settings.cleanup.closed
-    # Work emails for the source's leads: in a run, with the source on and a token (none needed otherwise).
-    look_up_emails = (
-        not for_rescore and posts_cfg.enabled and posts_cfg.max_email_lookups_per_run > 0 and bool(secrets.apify_token)
-    )
+    # Work emails for the source's leads: only in a run that searches the source (as the estimate counts it).
+    look_up_emails = use_posts and posts_cfg.max_email_lookups_per_run > 0 and bool(secrets.apify_token)
     needs_http = (
         uses_apify or bool(free) or notion_cfg.enabled or hook_cfg.enabled or check_closed_jobs or look_up_emails
     )

@@ -10,6 +10,7 @@ from collections.abc import Iterator
 from typing import Protocol
 from urllib.parse import unquote
 
+from jobscout.errors import ApifyError
 from jobscout.models import JobRow
 
 EMAIL_ACTOR = "harvestapi~linkedin-profile-scraper"
@@ -21,8 +22,10 @@ _FREE_DOMAINS = frozenset({
     "proton.me", "protonmail.com", "web.de", "libero.it", "virgilio.it", "tiscali.it", "alice.it", "tim.it",
     "mail.ru", "zoho.com",
 })  # fmt: skip
-_FREE_PREFIXES = ("hotmail.", "live.", "yahoo.", "gmx.", "yandex.")  # any country's domain: hotmail.it, yahoo.co.uk
-_ADDRESS = re.compile(r"[^@\s]+@[^@\s]+\.[^@\s]+")
+_FREE_PREFIXES = ("hotmail.", "yahoo.", "gmx.", "yandex.")  # any country's domain: hotmail.it, yahoo.co.uk
+_FREE_LIVE = re.compile(r"live\.(?:[a-z]{2,3}|(?:co|com)\.[a-z]{2})")  # live.com, live.it, live.co.uk; not live.example
+# A plain address only: nothing that could carry a query (?subject=) into a mailto: link or Notion.
+_ADDRESS = re.compile(r"[a-z0-9._%+-]+@(?:[a-z0-9-]+\.)+[a-z]{2,}", re.IGNORECASE)
 _SLUG = re.compile(r"/in/([^/?#\s]+)", re.IGNORECASE)
 _IDENTIFIER_KEYS = {"publicidentifier", "public_identifier", "publicid", "identifier", "username", "vanityname"}
 _WORK_TYPES = ("work", "professional", "business")
@@ -41,7 +44,7 @@ def profile_slug(url: str) -> str:
 
 def is_free_mail(address: str) -> bool:
     domain = address.rsplit("@", 1)[-1].strip().lower()
-    return domain in _FREE_DOMAINS or domain.startswith(_FREE_PREFIXES)
+    return domain in _FREE_DOMAINS or domain.startswith(_FREE_PREFIXES) or bool(_FREE_LIVE.fullmatch(domain))
 
 
 def work_email(item: dict) -> str:
@@ -113,10 +116,12 @@ def _item_slugs(item: dict) -> set[str]:
 
 
 def _profiles(rows: list[JobRow]) -> dict[str, str]:
-    """One link per profile (two leads by the same person are one profile): slug (or link) -> link."""
+    """One link per profile (two leads by the same person are one profile): slug -> link. A row whose link has
+    no /in/ slug is left out: no answer could ever be matched to it."""
     links: dict[str, str] = {}
     for r in rows:
-        links.setdefault(profile_slug(r.recruiter_url) or r.recruiter_url, r.recruiter_url)
+        if slug := profile_slug(r.recruiter_url):
+            links.setdefault(slug, r.recruiter_url)
     return links
 
 
@@ -125,17 +130,60 @@ def profiles_sent(rows: list[JobRow]) -> int:
     return len(_profiles(rows))
 
 
+def known_emails(checked: list[tuple[str, str]]) -> dict[str, str]:
+    """slug -> email ("" when none was found) from (profile link, email) of leads already looked up. A found
+    address wins over a lookup of the same profile that found none."""
+    known: dict[str, str] = {}
+    for url, email in checked:
+        if (slug := profile_slug(url)) and not known.get(slug):
+            known[slug] = email
+    return known
+
+
+def settle(rows: list[JobRow], known: dict[str, str]) -> tuple[dict[str, str], list[JobRow]]:
+    """Split the candidates into ({pk: email}) settled without paying, and the rows to send. A row with no /in/
+    slug gets "" (it can never be matched); a profile already looked up gets that lookup's email (maybe "")."""
+    settled: dict[str, str] = {}
+    to_send: list[JobRow] = []
+    for r in rows:
+        slug = profile_slug(r.recruiter_url)
+        if not slug:
+            settled[r.pk] = ""
+        elif slug in known:
+            settled[r.pk] = known[slug]
+        else:
+            to_send.append(r)
+    return settled, to_send
+
+
 def look_up(rows: list[JobRow], apify: Actor) -> dict[str, str]:
-    """One actor run for the rows' profiles: {pk: work email or ""} for every row sent, matched or not.
+    """One actor run for the rows' profiles: {pk: work email or ""} for every row, matched or not, once the actor
+    answered for at least one profile sent. {} when it gave no usable answer (no item, or none for a profile sent):
+    nothing should be marked, so the leads are tried again. Rows without a /in/ slug are never sent and get "".
     Raises ApifyError (nothing is looked up)."""
     links = _profiles(rows)
+    if not links:
+        return {r.pk: "" for r in rows}
     items = apify.run_actor(EMAIL_ACTOR, {"profileScraperMode": EMAIL_MODE, "urls": list(links.values())})
+    answered: set[str] = set()
     by_slug: dict[str, str] = {}
     for item in items:
         if not isinstance(item, dict):
             continue
-        if not (email := work_email(item)):
-            continue
-        for slug in _item_slugs(item):
-            by_slug.setdefault(slug, email)
+        slugs = _item_slugs(item) & links.keys()
+        answered |= slugs
+        if slugs and (email := work_email(item)):
+            for slug in slugs:
+                by_slug.setdefault(slug, email)
+    if not answered:
+        return {}
     return {r.pk: by_slug.get(profile_slug(r.recruiter_url), "") for r in rows}
+
+
+def lookup_error(exc: ApifyError) -> str:
+    """A short wording of an Apify error for the Save message's "email lookup: …" part."""
+    if exc.kind == "limit":
+        return "Apify monthly limit reached"
+    if exc.kind == "auth":
+        return "Apify rejected the token"
+    return "the email actor failed; tried again next run"

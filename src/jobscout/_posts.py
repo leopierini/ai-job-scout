@@ -3,10 +3,9 @@
 Private to jobscout.pipeline and the command line.
 """
 
-import re
-
 from jobscout._text import plural
 from jobscout.db import Database
+from jobscout.emails import profile_slug
 from jobscout.models import JobState
 from jobscout.normalize import fold
 from jobscout.sources import SearchYield
@@ -22,13 +21,6 @@ _SET_ASIDE_WORDS: dict[str, tuple[str, str]] = {
     "not about hiring": ("not about hiring", "not about hiring"),
     "job lists": ("job list", "job lists"),
 }
-_PROFILE = re.compile(r"/in/([^/?#]+)", re.IGNORECASE)
-
-
-def profile_slug(url: str) -> str:
-    """The `/in/<slug>` part of a LinkedIn profile link, lower-cased ("" when the link has none)."""
-    match = _PROFILE.search(url)
-    return match.group(1).strip().lower() if match else ""
 
 
 def post_dedup_key(author_url: str, title: str) -> str:

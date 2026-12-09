@@ -1777,11 +1777,13 @@ def found(*authors):
             for a in authors]  # fmt: skip
 
 
-def stored_lead(db, job_id, author, score=85, profile=True):
+def stored_lead(db, job_id, author, score=85, profile=True, url=None):
     """A post the AI already read as a lead from the hiring team (kept at 70 or more)."""
     post = make_post(job_id, author=author)
     if not profile:
         post = replace(post, recruiter_url="")
+    if url is not None:
+        post = replace(post, recruiter_url=url)
     db.insert_scraped([post], {post.pk: f"post|{author}|{job_id}"})
     reading = PostReading(post.pk, "own_team", ["Analyst"], "Kestrel Payments", "Amsterdam", "junior", score,
                           "Fits.", [], "", "")  # fmt: skip
@@ -1843,9 +1845,74 @@ def test_email_lookup_error_fails_nothing(db, respx_mock):
         webhook=WebhookOutput(HOOK_URL, httpx.Client(), sleep=no_sleep),
     ).run()  # fmt: skip
     assert s.status == "done" and route.call_count == 1  # the lead is still sent, without an email
-    assert final_events(events)["save"].message == f"0 kept · 1 sent · 0 failed · email lookup: {LIMIT_MESSAGE}"
+    message = final_events(events)["save"].message
+    assert message == "0 kept · 1 sent · 0 failed · email lookup: Apify monthly limit reached"  # its own words
     assert not db.get(pk).email_checked  # tried again next run
     assert s.counts["emails_looked_up"] == 0 and s.cost_usd == 0
+
+
+NO_ANSWER = " · email lookup: no usable answer from the actor; tried again next run"
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        [],  # no item at all
+        [{"linkedinUrl": "https://example.com/in/oskar-lund", "email": "oskar@birchway.example"}, None],  # none sent
+    ],
+)
+def test_email_lookup_with_no_usable_answer_marks_nothing(db, answer):
+    mara, tomas = stored_lead(db, "1", "mara-lindqvist"), stored_lead(db, "2", "tomas-varga")
+    apify, events = FakeApify(answer), []
+    s = make_pipeline(db, [], settings=email_settings(), apify=apify, on_event=events.append).run()
+    assert len(apify.runs) == 1
+    assert not db.get(mara).email_checked and not db.get(tomas).email_checked  # tried again next run
+    assert s.counts["emails_looked_up"] == 0 and s.counts["emails_found"] == 0
+    assert s.cost_usd == pytest.approx(2 * 0.01)  # the run was billed all the same
+    assert final_events(events)["save"].message == "0 kept · 0 sent · 0 failed" + NO_ANSWER
+    make_pipeline(db, [], settings=email_settings(), apify=FakeApify(found("mara-lindqvist"))).run()
+    assert db.get(mara).recruiter_email == "mara@kestrel.example" and db.get(tomas).email_checked
+
+
+def test_email_of_a_profile_looked_up_before_is_copied_not_paid_again(db):
+    first = stored_lead(db, "1", "mara-lindqvist")
+    nobody = stored_lead(db, "2", "tomas-varga")
+    make_pipeline(db, [], settings=email_settings(), apify=FakeApify(found("mara-lindqvist"))).run()
+    assert db.get(first).recruiter_email == "mara@kestrel.example" and db.get(nobody).email_checked
+
+    again = stored_lead(db, "3", "mara-lindqvist")  # a later lead by an author already looked up
+    again_nobody = stored_lead(db, "4", "tomas-varga")
+    new = stored_lead(db, "5", "ines-moreau")
+    apify, events = FakeApify(found("ines-moreau")), []
+    s = make_pipeline(db, [], settings=email_settings(), apify=apify, on_event=events.append).run()
+    assert apify.runs[0][1]["urls"] == ["https://example.com/in/ines-moreau"]
+    assert db.get(again).recruiter_email == "mara@kestrel.example" and db.get(again).email_checked
+    assert db.get(again_nobody).recruiter_email == "" and db.get(again_nobody).email_checked
+    assert db.get(new).recruiter_email == "ines@kestrel.example"
+    assert s.cost_usd == pytest.approx(0.01)  # only the new profile is paid for
+    assert s.counts["emails_looked_up"] == 1 and s.counts["emails_found"] == 2
+    assert final_events(events)["save"].message == "0 kept · 0 sent · 0 failed · 2 emails found"
+
+    apify = FakeApify(found("mara-lindqvist"))
+    stored_lead(db, "6", "mara-lindqvist")
+    make_pipeline(db, [], settings=email_settings(), apify=apify).run()
+    assert apify.runs == []  # nothing left to look up: no actor run at all
+
+
+def test_lead_without_a_profile_slug_is_never_sent(db):
+    company = stored_lead(db, "1", "kestrel", url="https://example.com/company/kestrel-payments")
+    mara = stored_lead(db, "2", "mara-lindqvist")
+    apify = FakeApify(found("mara-lindqvist"))
+    s = make_pipeline(db, [], settings=email_settings(), apify=apify).run()
+    assert apify.runs[0][1]["urls"] == ["https://example.com/in/mara-lindqvist"]
+    assert db.get(company).email_checked and db.get(company).recruiter_email == ""
+    assert db.get(mara).recruiter_email == "mara@kestrel.example"
+    assert s.cost_usd == pytest.approx(0.01)
+
+    apify = FakeApify(found("mara-lindqvist"))
+    stored_lead(db, "3", "kestrel", url="https://example.com/company/kestrel-payments")
+    make_pipeline(db, [], settings=email_settings(), apify=apify).run()
+    assert apify.runs == []
 
 
 def test_email_before_first_webhook_send(db, respx_mock):
@@ -2018,5 +2085,21 @@ def test_build_pipeline_wires_the_email_lookup(db):
         assert p._apify is None
     s.linkedin_posts.max_email_lookups_per_run = 10
     s.linkedin_posts.enabled = False
+    with build_pipeline(s, Secrets(apify_token="t"), db, "p") as p:
+        assert p._apify is None
+
+
+def test_build_pipeline_no_email_lookup_when_the_source_searches_nothing(db):
+    """On but with nothing to search, the source costs $0.00 in the estimate: no email lookup is paid either."""
+    s = Settings()
+    s.scoring.provider = "ollama"
+    s.linkedin.enabled = False
+    s.linkedin_posts.enabled = True
+    s.linkedin_posts.queries = []
+    s.startup_queries = []
+    with build_pipeline(s, Secrets(apify_token="t"), db, "p") as p:
+        assert p._apify is None
+    s.linkedin_posts.queries = [PHRASE]
+    s.filters.languages = ["de"]  # no language the source can search in
     with build_pipeline(s, Secrets(apify_token="t"), db, "p") as p:
         assert p._apify is None

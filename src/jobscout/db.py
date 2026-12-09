@@ -300,6 +300,15 @@ class Database:
         )
         return [_job_row(r) for r in rows]
 
+    def checked_profiles(self) -> list[tuple[str, str]]:
+        """(profile link, email or "") of every post lead whose profile was already looked up."""
+        rows = self._query(
+            "SELECT recruiter_url, recruiter_email FROM jobs WHERE source = ? AND email_checked = 1"
+            " AND recruiter_url != '' ORDER BY rowid",
+            (POST_SOURCE,),
+        )
+        return [(r["recruiter_url"], r["recruiter_email"]) for r in rows]
+
     def set_email_checked(self, pk: str, email: str) -> None:
         """Record that the lead's profile was looked up; `email` is "" when none was found."""
         self._update_job(pk, "UPDATE jobs SET email_checked = 1, recruiter_email = ? WHERE pk = ?", (email,))

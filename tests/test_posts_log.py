@@ -31,6 +31,17 @@ def test_profile_slug():
     assert profile_slug("https://example.com/company/fjord-labs") == ""
 
 
+def test_profile_slug_is_the_email_lookups_one():
+    """One rule for both: a percent-encoded link gives the same slug (and the same dedup key) as the plain one."""
+    from jobscout import emails
+
+    assert profile_slug is emails.profile_slug
+    assert profile_slug("https://example.com/in/in%C3%A9s-moreau") == "inés-moreau"
+    assert post_dedup_key("https://example.com/in/in%C3%A9s-moreau", "Analyst") == post_dedup_key(
+        "https://example.com/in/Inés-Moreau/", "Analyst"
+    )
+
+
 def _data(**kw):
     data = {
         "found": 25,
