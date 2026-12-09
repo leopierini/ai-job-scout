@@ -25,8 +25,10 @@ from jobscout.sources.linkedin_posts import LinkedInPostsSource, languages_for
 from jobscout.sources.sample import _DATA as SAMPLE_DATA
 from jobscout.sources.sample import (
     SAMPLE_PROFILE,
+    SamplePostsSource,
     SampleSource,
     sample_answers,
+    sample_post_answers,
     sample_settings,
 )
 
@@ -36,6 +38,9 @@ HOOK_URL = "https://hooks.example.com/jobs"
 DB_ID = "db-1"
 T1 = datetime(2026, 11, 1, 9, 0, 0)
 SAMPLE_NEW = 14  # 16 sample postings minus one duplicate and one in an excluded place
+SAMPLE_POSTS = 3  # the sample hiring posts: one lead above the minimum, one below, one by an in-house recruiter
+SAMPLE_RUN_NEW = SAMPLE_NEW + SAMPLE_POSTS  # what a whole sample run stores to score
+SAMPLE_RUN_SCORED = SAMPLE_NEW + SAMPLE_POSTS - 1  # the in-house recruiter's post is set aside, not scored
 
 
 def no_sleep(_seconds):
@@ -108,10 +113,11 @@ def test_paced_sample_run_pauses_between_steps(db, monkeypatch):
     t0 = time.monotonic()
     summary = build_pipeline(sample_settings(), Secrets(), db, SAMPLE_PROFILE, sample=True, paced=True).run()
     elapsed = time.monotonic() - t0
-    assert summary.status == "done" and summary.counts["scored"] == SAMPLE_NEW
-    # 4 searches and 2 scoring batches wait 0.1 s each, 0.6 s in all. Losing the scoring pauses would give 0.4 s and
-    # losing the search pauses 0.2 s, so 0.5 s catches either and leaves 0.1 s of slack for timers that return early.
-    assert elapsed >= 0.5
+    assert summary.status == "done" and summary.counts["scored"] == SAMPLE_RUN_SCORED
+    # 6 searches (4 for jobs, 2 for posts) and 3 scoring batches (2 for jobs, 1 for posts) wait 0.1 s each, 0.9 s in
+    # all. Losing the scoring pauses would give 0.6 s and losing the search pauses 0.3 s, so 0.8 s catches either and
+    # leaves 0.1 s of slack for timers that return early.
+    assert elapsed >= 0.8
 
 
 def test_only_the_app_paces_the_sample(db, monkeypatch):
@@ -119,7 +125,7 @@ def test_only_the_app_paces_the_sample(db, monkeypatch):
     monkeypatch.setattr("jobscout.sources.sample.PACE_SECONDS", pace)
     t0 = time.monotonic()
     build_pipeline(sample_settings(), Secrets(), db, SAMPLE_PROFILE, sample=True).run()  # what the command line runs
-    # Six paced waits would take 6 x pace; five paces is below that and far above what an unpaced run needs.
+    # Nine paced waits would take 9 x pace; five paces is below that and far above what an unpaced run needs.
     assert time.monotonic() - t0 < 5 * pace
 
 
@@ -179,7 +185,8 @@ def test_sample_run_end_to_end(db):
     assert s.counts["duplicates"] == 1 and s.counts["excluded"] == 1
     assert s.counts["kept"] + s.counts["below"] == s.counts["scored"]
     assert set(s.counts) == set(COUNT_KEYS)
-    assert s.counts["searched"] == 16 and s.counts["new"] == SAMPLE_NEW and s.counts["scored"] == SAMPLE_NEW
+    assert s.counts["searched"] == 16 + SAMPLE_POSTS and s.counts["new"] == SAMPLE_RUN_NEW
+    assert s.counts["scored"] == SAMPLE_RUN_SCORED
     assert s.cost_usd == 0
     # Every step starts with a running event, and every event is also stored.
     for step in STEPS:
@@ -189,13 +196,14 @@ def test_sample_run_end_to_end(db):
     run = db.runs()[0]
     assert run["status"] == "done" and run["counts"] == s.counts and run["finished_at"]
     fin = final_events(events)
-    assert fin["filter"].message == f"{SAMPLE_NEW} new · 1 duplicate · 1 excluded place"
-    assert fin["score"].message == f"{SAMPLE_NEW} of {SAMPLE_NEW} scored"
+    assert fin["filter"].message == f"{SAMPLE_RUN_NEW} new · 1 duplicate · 1 excluded place"
+    assert fin["score"].message == f"{SAMPLE_RUN_NEW} of {SAMPLE_RUN_NEW} scored · 1 post not from the hiring team"
     assert fin["save"].message == f"{s.counts['kept']} kept · 0 sent · 0 failed"
     assert fin["cleanup"].message == "0 archived"
     progress = [e.message for e in events if e.step == "search" and e.status == "running"]
     assert "Europe: 2 of 2 searches · 9 postings so far" in progress
     assert "UK: 2 of 2 searches · 16 postings so far" in progress
+    assert "LinkedIn posts, English: 2 of 2 searches · 19 postings so far" in progress
 
 
 def _eu_08(source, today=None):
@@ -222,12 +230,96 @@ def test_sample_run_shows_the_deadline_about_three_weeks_out(db):
 def test_sample_jobs_get_realistic_scores_and_reasons(db):
     build_pipeline(sample_settings(), Secrets(), db, SAMPLE_PROFILE, sample=True).run()
     scored = [r for r in db.jobs_in_state(JobState.KEPT) + db.jobs_in_state(JobState.BELOW_THRESHOLD)]
-    assert len(scored) == SAMPLE_NEW
+    assert len(scored) == SAMPLE_RUN_SCORED
     assert all(r.reason and r.reason != "Sample score." for r in scored)
     assert any(r.flags for r in scored) and all(len(r.flags) <= 2 for r in scored)
     assert db.jobs_in_state(JobState.KEPT) and db.jobs_in_state(JobState.BELOW_THRESHOLD)
     first = db.get("sample:eu-01")
     assert first.start_date == (date.today() + timedelta(days=60)).isoformat() and first.score == 91
+
+
+def test_sample_run_ends_with_one_lead_one_below_and_one_set_aside(db):
+    s = build_pipeline(sample_settings(), Secrets(), db, SAMPLE_PROFILE, sample=True).run()
+    assert s.status == "done"
+    leads = [r for r in db.jobs_in_state(JobState.KEPT) if r.source == POST_SOURCE]
+    below = [r for r in db.jobs_in_state(JobState.BELOW_THRESHOLD) if r.source == POST_SOURCE]
+    assert [r.title for r in leads] == ["Junior Software Engineer"] and [r.title for r in below] == ["Backend Developer"]
+    lead = leads[0]
+    assert (lead.company, lead.location, lead.score) == ("Orchard Ledger", "Utrecht, Netherlands", 88)
+    assert lead.recruiter_email.endswith(".example") and lead.recruiter_url.startswith("https://example.com/in/")
+    assert below[0].score == 52 and below[0].recruiter_email == ""
+    assert all(r.recruiter_url.startswith("https://example.com/in/") for r in leads + below)
+    aside = [r for r in db.jobs_in_state(JobState.EXCLUDED) if r.source == POST_SOURCE]
+    assert len(aside) == 1 and aside[0].reason == "Written by an HR partner who forwards CVs, not by the person you would work for."
+    assert s.counts["posts_not_own_team"] == 1 and s.counts["posts_set_aside"] == 0
+
+
+def test_sample_run_reports_what_each_post_search_found(db):
+    events = []
+    build_pipeline(sample_settings(), Secrets(), db, SAMPLE_PROFILE, sample=True, on_event=events.append).run()
+    data = final_events(events)["score"].data["posts"]
+    assert data["found"] == SAMPLE_POSTS and data["scored"] == 2 and data["not_own_team"]["in_house"] == 1
+    assert funnel_line(data) == "LinkedIn posts: 3 found, 1 not from the hiring team, 2 scored"
+    by_phrase = {e["phrase"]: e for e in data["searches"]}
+    assert (by_phrase["Junior software engineer"]["found"], by_phrase["Junior software engineer"]["at_or_above"]) == (2, 1)
+    assert (by_phrase["Backend developer"]["found"], by_phrase["Backend developer"]["at_or_above"]) == (1, 0)
+
+
+def test_sample_run_makes_no_apify_call_and_looks_up_no_email(db, respx_mock):
+    settings = sample_settings()
+    settings.linkedin_posts.enabled = True
+    settings.linkedin_posts.queries = ["Junior software engineer"]
+    secrets = Secrets(apify_token="token-for-tests")
+    s = build_pipeline(settings, secrets, db, SAMPLE_PROFILE, sample=True).run()
+    assert s.status == "done" and s.cost_usd == 0 and s.counts["billed_linkedin_posts"] == 0
+    assert s.counts["emails_looked_up"] == 0 and respx_mock.calls.call_count == 0
+
+
+def test_sample_posts_source_walks_the_real_parsing_path():
+    source = SamplePostsSource(threading.Event(), today=date(2026, 12, 9))
+    [area] = source.areas()
+    assert (source.name, area.label, area.searches) == (POST_SOURCE, "LinkedIn posts, English", 2)
+    result = source.search_area(area, 86400, lambda *_: None)
+    assert result.billed == 0 and result.complete and result.set_aside == {}
+    assert [(y.phrase, y.language, y.found, len(y.passed)) for y in result.searches] == [
+        ("Junior software engineer", "en", 2, 2),
+        ("Backend developer", "en", 1, 1),
+    ]
+    first = next(j for j in result.jobs if j.job_id == "7141620384519287301")
+    assert (first.title, first.company, first.posted) == ("", "", "2026-12-08")
+    assert first.recruiter == "Ines Harkonen" and first.area == "English"
+    assert [j.recruiter_email for j in result.jobs] == ["ines.harkonen@orchardledger.example", "", ""]
+
+
+def test_sample_posts_source_stops_when_cancelled():
+    cancel = threading.Event()
+    cancel.set()
+    source = SamplePostsSource(cancel)
+    result = source.search_area(source.areas()[0], 86400, lambda *_: None)
+    assert not result.complete and result.jobs == []
+
+
+def test_every_sample_post_has_its_answer_and_no_personal_data():
+    posts = json.loads(SAMPLE_DATA.joinpath("sample_posts.json").read_text(encoding="utf-8"))
+    answers = sample_post_answers()
+    assert set(answers) == {f"{POST_SOURCE}:{p['id']}" for p in posts} and len(posts) == SAMPLE_POSTS
+    assert sorted(a["hirer"] for a in answers.values()) == ["in_house", "own_team", "own_team"]
+    for p in posts:
+        assert p["item"]["authorLinkedinUrl"].startswith("https://example.com/in/")
+        assert p["item"]["postUrl"].startswith("https://example.com/")
+        assert p.get("recruiter_email", ".example").endswith(".example")
+        assert {"roles", "company", "location", "seniority", "score", "reason"} <= set(p["answer"])
+    assert [p["answer"]["score"] >= 70 for p in posts if p["answer"]["hirer"] == "own_team"] == [True, False]
+
+
+def test_fake_provider_reads_a_post_block():
+    prompt = "Posts.\n<posts>\n" + json.dumps([{"id": "linkedin_posts:1", "text": "a"}, {"id": "linkedin_posts:2", "text": "b"}])
+    prompt += "\n</posts>"
+    provider = FakeProvider(answers={"linkedin_posts:2": {"hirer": "agency", "roles": ["Analyst"], "score": 12}})
+    one, two = json.loads(provider.complete(prompt))
+    assert (one["id"], one["hirer"], one["roles"]) == ("linkedin_posts:1", "own_team", [])
+    assert one["score"] == FakeProvider._title_score("a") and one["reason"] == "Sample score."
+    assert (two["hirer"], two["roles"], two["score"]) == ("agency", ["Analyst"], 12)
 
 
 def test_every_scored_sample_posting_has_its_answer():

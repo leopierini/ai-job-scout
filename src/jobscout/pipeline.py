@@ -40,7 +40,7 @@ from jobscout.sources.remoteok import RemoteOkSource
 from jobscout.sources.remotive import RemotiveSource
 from jobscout.sources.linkedin import LinkedInSource
 from jobscout.sources.linkedin_posts import LinkedInPostsSource, languages_for
-from jobscout.sources.sample import SampleSource, sample_answers
+from jobscout.sources.sample import SamplePostsSource, SampleSource, sample_answers, sample_post_answers
 from jobscout.sources.vcboards import VcBoardsSource
 from jobscout.sources.wellfound import WellfoundSource
 from jobscout.sources.wttj import WttjSource
@@ -68,7 +68,7 @@ class _PostSearches:
         self.searches: list[SearchYield] = []
 
     def add(self, result: AreaResult) -> None:
-        self.found += result.billed  # every item the searches returned is billed, the ones set aside included
+        self.found += sum(s.found for s in result.searches)  # every item returned, the ones set aside included
         for reason, n in result.set_aside.items():
             self.set_aside[reason] = self.set_aside.get(reason, 0) + n
         self.searches += result.searches
@@ -613,9 +613,10 @@ def build_pipeline(
     if sample:
         quiet = settings.model_copy(update={"outputs": OutputSettings()})
         pace = sample_mode.PACE_SECONDS if paced else 0.0  # read through the module so tests can set it to 0
+        provider = FakeProvider(answers=sample_answers() | sample_post_answers(), delay=pace, cancel=cancel)
         return Pipeline(
             quiet, secrets, db, profile_md,
-            [SampleSource(cancel, pace=pace)], FakeProvider(answers=sample_answers(), delay=pace, cancel=cancel),
+            [SampleSource(cancel, pace=pace), SamplePostsSource(cancel, pace=pace)], provider,
             on_event=on_event, cancel=cancel,
         )  # fmt: skip
     if settings.scoring.provider == "fake":

@@ -54,8 +54,40 @@ def test_run_sample_prints_steps(capsys, jobscout_home):
     out = capsys.readouterr().out
     assert "[1/5] Clean up · Done" in out and "[5/5] Save · Done" in out
     assert "[2/5] Search · Running" in out and "[4/5] Score · Running" in out
-    assert out.strip().splitlines()[-1] == "Done · 7 kept · ~$0.00"  # the sample answers keep 7 of 14
+    assert out.strip().splitlines()[-1] == "Done · 8 kept · ~$0.00"  # the sample answers keep 7 of 14 jobs, 1 of 3 posts
     assert (jobscout_home / "sample.db").exists() and not paths.db_path().exists()
+
+
+def test_run_sample_prints_the_posts_funnel_and_each_search_under_the_score_line(capsys):
+    main(["run", "--sample"])
+    lines = capsys.readouterr().out.splitlines()
+    score = next(i for i, line in enumerate(lines) if line.startswith("[4/5] Score · Done"))
+    assert lines[score + 1] == "    LinkedIn posts: 3 found, 1 not from the hiring team, 2 scored"
+    assert lines[score + 2] == (
+        "    Junior software engineer, English: 2 found, 2 after free filters, 1 from the hiring team,"
+        " 1 at or above 70"
+    )
+    assert lines[score + 3].startswith("    Backend developer, English: 1 found, 1 after free filters")
+    assert lines[score + 4].startswith("[5/5] Save")
+
+
+def test_printer_prints_the_funnel_only_on_the_score_steps_final_event(capsys):
+    posts = {
+        "found": 5, "set_aside": {"recruiters": 2}, "seen_before": 0, "not_own_team": {}, "scored": 3,
+        "searches": [
+            {"phrase": "data analyst", "language": "it", "found": 0, "passed": 0, "from_team": 0, "at_or_above": 0,
+             "waiting": 0, "min_score": 70},
+        ],
+    }  # fmt: skip
+    printer = _Printer()
+    printer(StepEvent("score", "running", "1 of 3 scored", 1, 3, data={"posts": posts}))
+    printer(StepEvent("filter", "done", "3 new", data={"posts": posts}))
+    assert capsys.readouterr().out.count("LinkedIn posts") == 0
+    printer(StepEvent("score", "done", "3 of 3 scored", 3, 3, data={"posts": posts}))
+    printer(StepEvent("score", "done", "3 of 3 scored", 3, 3, data={"errors": []}))
+    lines = capsys.readouterr().out.splitlines()
+    assert lines[1] == "    LinkedIn posts: 5 found, 2 recruiters, 3 scored"
+    assert lines[2] == "    data analyst, Italian: 0 found" and len(lines) == 4
 
 
 def test_run_sample_progress_lines_are_not_repeated(capsys):

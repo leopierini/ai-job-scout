@@ -130,8 +130,9 @@ _FAKE_DEADLINE = re.compile(r"^Deadline: (\d{4}-\d{2}-\d{2})\b", re.MULTILINE)
 class FakeProvider:
     """Deterministic offline provider for tests and sample mode.
 
-    `scores` sets a job's score by id; `answers` sets any of its score, reason, flags and start_date (sample mode
-    uses this for realistic results). Anything not given gets a stable placeholder.
+    `scores` sets a job's or post's score by id; `answers` sets any of its score, reason, flags and start_date, and
+    for a post its hirer, roles, company and location too (sample mode uses this for realistic results). Anything
+    not given gets a stable placeholder.
     """
 
     def __init__(
@@ -148,13 +149,25 @@ class FakeProvider:
         self._cancel = cancel or threading.Event()
 
     def complete(self, prompt: str) -> str:
-        start, end = prompt.find("<jobs>\n"), prompt.rfind("\n</jobs>")
+        if (jobs := self._block(prompt, "jobs")) is not None:
+            return self._answer_jobs(jobs)
+        if (posts := self._block(prompt, "posts")) is not None:
+            return self._answer_posts(posts)
+        return "OK"
+
+    @staticmethod
+    def _block(prompt: str, tag: str) -> list | None:
+        """The JSON list between `<tag>` and `</tag>` in the prompt, or None when there is none."""
+        start, end = prompt.find(f"<{tag}>\n"), prompt.rfind(f"\n</{tag}>")
         if start == -1 or end < start:
-            return "OK"
+            return None
         try:
-            jobs = json.loads(prompt[start + len("<jobs>\n") : end])
+            items = json.loads(prompt[start + len(tag) + 3 : end])
         except ValueError:
-            return "OK"
+            return None
+        return items if isinstance(items, list) else None
+
+    def _answer_jobs(self, jobs: list) -> str:
         if self._delay:
             self._cancel.wait(self._delay)  # a pause the Cancel button cuts short
         answers = []
@@ -169,6 +182,30 @@ class FakeProvider:
                     "start_date": "",
                     **self._answers.get(job["id"], {}),
                     "deadline": deadline.group(1) if deadline else "",
+                }
+            )
+        return json.dumps(answers)
+
+    def _answer_posts(self, posts: list) -> str:
+        """Each post is read as from the hiring team unless `answers` says otherwise."""
+        if self._delay:
+            self._cancel.wait(self._delay)
+        answers = []
+        for post in posts:
+            answers.append(
+                {
+                    "id": post["id"],
+                    "hirer": "own_team",
+                    "roles": [],
+                    "company": "",
+                    "location": "",
+                    "seniority": "unknown",
+                    "score": self._scores.get(post["id"], self._title_score(post.get("text", ""))),
+                    "reason": "Sample score.",
+                    "flags": [],
+                    "start_date": "",
+                    "deadline": "",
+                    **self._answers.get(post["id"], {}),
                 }
             )
         return json.dumps(answers)

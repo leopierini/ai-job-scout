@@ -1,0 +1,78 @@
+[
+  {
+    "id": "7141620384519287301",
+    "phrase": "Junior software engineer",
+    "language": "en",
+    "days_ago": 1,
+    "item": {
+      "postUrl": "https://example.com/posts/ines-harkonen-hiring-activity-7141620384519287301",
+      "postUrn": "urn:li:activity:7141620384519287301",
+      "text": "I'm hiring a junior software engineer to join my team at Orchard Ledger in Utrecht. You would work on our invoicing service in Python and TypeScript, pair with a senior engineer every week and ship small changes in your first month. No experience with accounting needed; English is the team language. Message me or comment below.",
+      "authorName": "Ines Harkonen",
+      "authorHeadline": "Engineering Manager at Orchard Ledger",
+      "authorLinkedinUrl": "https://example.com/in/ines-harkonen",
+      "authorType": "person"
+    },
+    "answer": {
+      "hirer": "own_team",
+      "roles": ["Junior Software Engineer"],
+      "company": "Orchard Ledger",
+      "location": "Utrecht, Netherlands",
+      "seniority": "junior",
+      "score": 88,
+      "reason": "The manager is hiring a junior for a Python and TypeScript team and promises weekly pairing, which fits your internship.",
+      "flags": []
+    },
+    "recruiter_email": "ines.harkonen@orchardledger.example"
+  },
+  {
+    "id": "7141593021774826112",
+    "phrase": "Backend developer",
+    "language": "en",
+    "days_ago": 2,
+    "item": {
+      "postUrl": "https://example.com/posts/tomas-brandt-hiring-activity-7141593021774826112",
+      "postUrn": "urn:li:activity:7141593021774826112",
+      "text": "My team at Saltmarsh Freight is looking for a backend developer. Mostly Java and Kafka, a lot of on-call, and a few years of production experience would help. Lyon office, three days a week. Write to me if this sounds like you.",
+      "authorName": "Tomas Brandt",
+      "authorHeadline": "Head of Platform at Saltmarsh Freight",
+      "authorLinkedinUrl": "https://example.com/in/tomas-brandt",
+      "authorType": "person"
+    },
+    "answer": {
+      "hirer": "own_team",
+      "roles": ["Backend Developer"],
+      "company": "Saltmarsh Freight",
+      "location": "Lyon, France",
+      "seniority": "mid",
+      "score": 52,
+      "reason": "A real hiring manager, but the stack is Java and Kafka and the role leans on years of on-call experience you do not have yet.",
+      "flags": ["Java and Kafka", "Heavy on-call"]
+    }
+  },
+  {
+    "id": "7141548806219345920",
+    "phrase": "Junior software engineer",
+    "language": "en",
+    "days_ago": 3,
+    "item": {
+      "postUrl": "https://example.com/posts/noor-vandenberg-hiring-activity-7141548806219345920",
+      "postUrn": "urn:li:activity:7141548806219345920",
+      "text": "Fjordline Logistics is growing again and we are hiring a junior software engineer for the route planning team in Oslo. I handle the first conversations for the team, so send your CV my way and I will pass it on to the engineering lead.",
+      "authorName": "Noor Vandenberg",
+      "authorHeadline": "People Partner at Fjordline Logistics",
+      "authorLinkedinUrl": "https://example.com/in/noor-vandenberg",
+      "authorType": "person"
+    },
+    "answer": {
+      "hirer": "in_house",
+      "roles": ["Junior Software Engineer"],
+      "company": "Fjordline Logistics",
+      "location": "Oslo, Norway",
+      "seniority": "junior",
+      "score": 66,
+      "reason": "Written by an HR partner who forwards CVs, not by the person you would work for.",
+      "flags": []
+    }
+  }
+]
