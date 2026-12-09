@@ -13,6 +13,7 @@ from jobscout.sources.linkedin_posts import (
     languages_for,
     parse_item,
     period,
+    phrases,
     query,
     set_aside_reason,
 )
@@ -31,13 +32,13 @@ ODD = "linkedin_posts:7136400000222233334"  # the fixture's item with odd field 
 def post(**fields):
     """A post that passes every free filter, with some fields replaced."""
     base = {
-        "postUrl": "https://www.linkedin.com/posts/mara-lindqvist_hiring-activity-7138201945560178201-aBcD",
+        "postUrl": "https://example.com/posts/mara-lindqvist_hiring-activity-7138201945560178201-aBcD",
         "postUrn": "urn:li:activity:7138201945560178201",
         "text": "I'm hiring an Associate Product Manager to join my team at Kestrel Payments, remote in Europe.",
         "postedAt": "2026-12-07T09:14:00.000Z",
         "authorName": "Mara Lindqvist",
         "authorHeadline": "Head of Product at Kestrel Payments",
-        "authorLinkedinUrl": "https://www.linkedin.com/in/mara-lindqvist",
+        "authorLinkedinUrl": "https://example.com/in/mara-lindqvist",
         "authorType": "person",
     }
     return base | fields
@@ -122,7 +123,7 @@ def test_parse_item_fields():
     assert (job.recruiter, job.recruiter_title, job.recruiter_url) == (
         "Mara Lindqvist",
         "Head of Product at Kestrel Payments",
-        "https://www.linkedin.com/in/mara-lindqvist",
+        "https://example.com/in/mara-lindqvist",
     )
     assert (job.title, job.company, job.location, job.recruiter_email) == ("", "", "", "")
     assert parse_item(post(), "product builder", "it").area == "Italian"
@@ -131,7 +132,7 @@ def test_parse_item_fields():
 def test_parse_item_id_falls_back_to_the_url_then_gives_up():
     assert parse_item(post(postUrn=None), "x", "en").job_id == "7138201945560178201"
     assert parse_item(post(postUrn="urn:li:activity:abc"), "x", "en").job_id == "7138201945560178201"
-    assert parse_item(post(postUrn=None, postUrl="https://www.linkedin.com/posts/nothing-here"), "x", "en") is None
+    assert parse_item(post(postUrn=None, postUrl="https://example.com/posts/nothing-here"), "x", "en") is None
     assert parse_item(post(postUrn={}, postUrl=5), "x", "en") is None
 
 
@@ -176,10 +177,21 @@ def test_own_news_rules_keep_hiring_posts_that_use_the_same_words():
         "My role ended last week and I am looking for my next opportunity in product, " + "thanks " * 5,
         "My role with Example Corp has ended, so " + "thanks " * 10,
         "Update: I'm open to work in product roles across Europe, " + "thanks " * 5,
-        "Big news, #OpenToWork " + "thanks " * 10,
+        "Big news: I am open to work after five great years, #OpenToWork " + "thanks " * 5,
         "I completed my internship at Example Corp last month, " + "thanks " * 5,
     ):
         assert set_aside_reason(post(text=text)) == "not about hiring", text
+
+
+def test_own_news_rules_skip_posts_with_a_first_person_hiring_phrase():
+    for text in (
+        "Kestrel Payments needs a product associate to work with me on payments. #hiring #opentowork "
+        "#productmanagement",
+        "I completed my internship here five years ago; today I'm hiring an intern for my own team.",
+        "My role at Kestrel keeps growing and our best quarter ended last week, so I'm hiring a product analyst.",
+        "My role ended up much bigger this year: we are hiring a product associate in Lisbon.",
+    ):
+        assert set_aside_reason(post(text=text)) is None, text
 
 
 def test_free_filters_keep_known_false_drops():
@@ -197,13 +209,30 @@ def test_missing_author_type_with_profile_link_is_a_person():
     assert set_aside_reason(item) is None
     assert parse_item(item, "x", "en").recruiter_title == ""
     # No type and no profile link: nothing says it is a person.
-    assert set_aside_reason(post(authorType=None, authorLinkedinUrl="https://www.linkedin.com/company/x")) == (
+    assert set_aside_reason(post(authorType=None, authorLinkedinUrl="https://example.com/company/x")) == (
         "company pages"
     )
     assert set_aside_reason(post(authorType="Person ")) is None
 
 
 # --- the search ---
+
+
+def test_phrases_drop_repeats_keeping_the_first_spelling():
+    assert phrases(["Product builder", "product builder", '"product builder"', "  product   builder ", "PM"]) == [
+        "Product builder",
+        "PM",
+    ]
+    assert phrases([]) == []
+
+
+def test_repeated_phrases_are_searched_once():
+    apify = FakeApify([])
+    source, _ = make_source(apify, queries=["Product builder", "product builder", '"product builder"'])
+    assert source.areas()[0].searches == 1
+    result, _ = run_area(source)
+    assert [payload["keywords"] for _, payload in apify.runs] == [[query("Product builder", "en")]]
+    assert [s.phrase for s in result.searches] == ["Product builder"]
 
 
 def test_search_area_runs_one_actor_run_per_phrase():
@@ -238,7 +267,7 @@ def test_search_area_uses_the_daily_period_and_the_post_limit():
 
 
 def test_search_area_lists_each_post_once_per_search_and_skips_non_items():
-    apify = FakeApify([post(), "oops", None, post(), post(postUrn=None, postUrl="https://www.linkedin.com/posts/x")])
+    apify = FakeApify([post(), "oops", None, post(), post(postUrn=None, postUrl="https://example.com/posts/x")])
     source, _ = make_source(apify, queries=["product builder"])
     result, _ = run_area(source)
     assert result.billed == 5

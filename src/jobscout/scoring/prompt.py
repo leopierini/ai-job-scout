@@ -97,7 +97,7 @@ def _post_contract(cfg: ScoringSettings, today: date) -> str:
             '    "not_hiring"- no concrete opening (news, opinion, own job change, event).',
             '- "roles": the role titles the post names, as an array (empty if none).',
             '- "company": the hiring company, from the post or the author\'s headline ("" if unknown).',
-            '- "location": where the job is, as stated ("" if not stated); "remote" if remote.',
+            '- "location": where the job is, as stated ("" if not stated); "Remote" if remote.',
             '- "seniority": "intern", "junior", "mid", "senior", "lead" or "unknown".',
             '- "score": an integer from 0 to 100, the fit with the candidate profile, using its rules and bands. '
             '0 when hirer is not "own_team".',

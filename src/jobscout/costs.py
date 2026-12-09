@@ -12,7 +12,7 @@ from jobscout.models import POST_SOURCE
 from jobscout.settings import ApifyBoardSettings, Settings
 from jobscout.startup_places import apply_shared
 from jobscout.sources.indeed import searches as indeed_searches
-from jobscout.sources.linkedin_posts import languages_for
+from jobscout.sources.linkedin_posts import languages_for, phrases
 
 LIMITS_URL = "https://api.apify.com/v2/users/me/limits"
 
@@ -73,7 +73,7 @@ def estimate(s: Settings, kept_linkedin: int = 0) -> CostEstimate:
         other_results += n * board.max_results_per_search
         max_usd += n * (board.max_results_per_search * board.price_per_result + START_FEES_USD.get(name, 0.0))
     posts = s.linkedin_posts
-    post_searches = len(posts.queries) * len(languages_for(s.filters.languages)) if posts.enabled else 0
+    post_searches = len(phrases(posts.queries)) * len(languages_for(s.filters.languages)) if posts.enabled else 0
     if post_searches:  # the email lookups are part of the source, so they count only when it runs
         other_searches += post_searches
         other_results += post_searches * posts.max_posts_per_search

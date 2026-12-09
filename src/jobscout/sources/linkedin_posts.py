@@ -38,7 +38,13 @@ _RECRUITER_HEADLINE = re.compile(
 _OWN_NEWS = re.compile(
     r"\bmy role\b(?:\s+(?:at|with)\s+[^.,\n]{1,60}?)?\s+(?:has\s+|was\s+|just\s+)?ended\b(?!\s+up)"
     r"|looking for my next opportunity|completed my internship"
-    r"|(?:\bi['\u2019]?m|\bi am)\s+open to work\b(?!\s+(?:from|with|on|across)\b)|#opentowork",
+    r"|(?:\bi['\u2019]?m|\bi am)\s+open to work\b(?!\s+(?:from|with|on|across)\b)",
+    re.IGNORECASE,
+)
+# A first-person hiring phrase: a post that has one is never dropped as own news, whatever else it says.
+_HIRING_PHRASE = re.compile(
+    r"\b(?:i['\u2019]m|i am|we['\u2019]re|we are|my team is)\s+hiring\b|\bhiring for\b|\bjoin my team\b"
+    r"|\bstiamo assumendo\b|\bnel mio team\b",
     re.IGNORECASE,
 )
 _SHORT_LINK = re.compile(r"lnkd\.in\b", re.IGNORECASE)
@@ -46,10 +52,27 @@ _MIN_TEXT = 40
 _MAX_SHORT_LINKS = 4
 
 
+def _clean(phrase: str) -> str:
+    """The phrase without double quotes and with its spaces collapsed."""
+    return " ".join(re.sub(r'["“”]', " ", phrase).split())
+
+
 def query(phrase: str, language: str) -> str:
     """The LinkedIn search for one role phrase: the phrase without double quotes, as the one quoted term."""
-    cleaned = " ".join(re.sub(r'["“”]', " ", phrase).split())
-    return LANGUAGES[language][1].format(phrase=cleaned)
+    return LANGUAGES[language][1].format(phrase=_clean(phrase))
+
+
+def phrases(queries: list[str]) -> list[str]:
+    """The role phrases to search, each once: repeats that differ only in case, quotes or spaces are dropped
+    (the first spelling is kept), so the same search is never paid for twice."""
+    seen: set[str] = set()
+    out: list[str] = []
+    for phrase in queries:
+        key = _clean(phrase).casefold()
+        if key not in seen:
+            seen.add(key)
+            out.append(phrase)
+    return out
 
 
 def languages_for(kept: list[str]) -> list[str]:
@@ -78,7 +101,7 @@ def set_aside_reason(item: dict) -> str | None:
     if _RECRUITER_HEADLINE.search(as_str(item.get("authorHeadline"))):
         return "recruiters"
     text = as_str(item.get("text")).strip()
-    if len(text) < _MIN_TEXT or _OWN_NEWS.search(text):
+    if len(text) < _MIN_TEXT or (not _HIRING_PHRASE.search(text) and _OWN_NEWS.search(text)):
         return "not about hiring"
     if len(_SHORT_LINK.findall(text)) >= _MAX_SHORT_LINKS:
         return "job lists"
@@ -132,7 +155,7 @@ class LinkedInPostsSource:
         self._cancel = cancel
 
     def areas(self) -> list[SearchArea]:
-        searches = len(self._settings.queries)
+        searches = len(phrases(self._settings.queries))
         return [
             SearchArea(
                 f"{self.name}:{lang}",
@@ -153,7 +176,8 @@ class LinkedInPostsSource:
         """Run every role phrase in this language. Stops at the first Apify error or when cancelled."""
         s = self._settings
         language = area.params["language"]
-        total = len(s.queries)
+        queries = phrases(s.queries)
+        total = len(queries)
         jobs: dict[str, Job] = {}
         set_aside: dict[str, int] = {}
         searches: list[SearchYield] = []
@@ -161,7 +185,7 @@ class LinkedInPostsSource:
         error: ApifyError | None = None
         complete = True
         progress(0, total, 0)
-        for done, phrase in enumerate(s.queries):
+        for done, phrase in enumerate(queries):
             if self._cancel.is_set():
                 complete = False
                 break

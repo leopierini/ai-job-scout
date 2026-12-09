@@ -282,6 +282,7 @@ def test_post_prompt_contract_names_the_keys_and_hirers():
     for word in ("own_team", "in_house", "agency", "aggregator", "not_hiring", '"roles"', '"seniority"',
                  '"flags"', '"start_date"', '"deadline"', "in Italian", TODAY.isoformat()):
         assert word in prompt
+    assert '"Remote" if remote' in prompt and '"remote" if remote' not in prompt  # as the data model stores it
     assert prompt.index("</profile>") < prompt.index("Score bands") < prompt.index("own_team") < prompt.index("<posts>")
 
 

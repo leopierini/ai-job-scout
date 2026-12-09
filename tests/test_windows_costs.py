@@ -228,6 +228,12 @@ def test_estimate_with_no_queries_has_no_email_part():
     assert (e.board_searches, e.max_usd) == (0, 0.0)
 
 
+def test_estimate_counts_a_repeated_phrase_once():
+    e = estimate(_posts_settings(queries=("Product builder", "product builder", '"product builder"', "PM")))
+    assert (e.board_searches, e.board_max_results) == (2, 50)
+    assert e.max_usd == pytest.approx(50 * 0.0007 + 10 * 0.01)
+
+
 def test_estimate_hiring_posts_add_to_the_other_boards():
     s = _posts_settings(queries=("a",), max_email_lookups_per_run=0)
     s.wttj.enabled = True
