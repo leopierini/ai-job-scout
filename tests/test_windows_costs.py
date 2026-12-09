@@ -164,3 +164,81 @@ def test_estimate_counts_the_closed_job_check():
     assert estimate(s, kept_linkedin=150).max_usd == pytest.approx(base + 3 * 0.001 + 0.0002 * 150)  # three actor runs
     s.cleanup.closed = False
     assert estimate(s, kept_linkedin=50).max_usd == pytest.approx(base)
+
+
+# --- LinkedIn hiring posts ---
+
+
+def _posts_settings(queries=("a", "b", "c", "d", "e"), **kw):
+    s = Settings()
+    s.linkedin.enabled = False
+    s.linkedin_posts.enabled = True
+    s.linkedin_posts.queries = list(queries)
+    for name, value in kw.items():
+        setattr(s.linkedin_posts, name, value)
+    return s
+
+
+def test_estimate_without_hiring_posts_is_unchanged():
+    s = _posts_settings()
+    s.linkedin_posts.enabled = False
+    e = estimate(s)
+    assert (e.board_searches, e.board_max_results, e.max_usd) == (0, 0, 0.0)
+
+
+def test_estimate_counts_hiring_posts_and_their_emails():
+    e = estimate(_posts_settings())
+    assert (e.board_searches, e.board_max_results) == (5, 125)
+    assert (e.searches, e.max_results) == (5, 125)
+    assert e.max_usd == pytest.approx(125 * 0.0007 + 10 * 0.01)  # $0.0875 + $0.10
+
+
+def test_estimate_searches_each_phrase_in_each_kept_language():
+    s = _posts_settings()
+    s.filters.languages = ["en", "it"]
+    e = estimate(s)
+    assert (e.board_searches, e.board_max_results) == (10, 250)
+    assert e.max_usd == pytest.approx(250 * 0.0007 + 10 * 0.01)
+
+
+def test_estimate_hiring_posts_ignore_languages_they_cannot_search():
+    s = _posts_settings()
+    s.filters.languages = ["en", "de"]
+    assert estimate(s).board_searches == 5
+    s.filters.languages = ["de"]  # no language left to search in: nothing runs, so no email lookups either
+    e = estimate(s)
+    assert (e.board_searches, e.board_max_results, e.max_usd) == (0, 0, 0.0)
+
+
+def test_estimate_without_email_lookups():
+    e = estimate(_posts_settings(max_email_lookups_per_run=0))
+    assert e.max_usd == pytest.approx(125 * 0.0007)
+
+
+def test_estimate_uses_the_shared_searches_when_the_section_has_none():
+    s = _posts_settings(queries=())
+    s.startup_queries = ["AI engineer", "ML engineer"]
+    e = estimate(s)
+    assert (e.board_searches, e.board_max_results) == (2, 50)
+    assert e.max_usd == pytest.approx(50 * 0.0007 + 10 * 0.01)
+
+
+def test_estimate_with_no_queries_has_no_email_part():
+    e = estimate(_posts_settings(queries=()))
+    assert (e.board_searches, e.max_usd) == (0, 0.0)
+
+
+def test_estimate_hiring_posts_add_to_the_other_boards():
+    s = _posts_settings(queries=("a",), max_email_lookups_per_run=0)
+    s.wttj.enabled = True
+    s.wttj.queries = ["x"]
+    s.wttj.price_per_result = 0.001
+    s.wttj.max_results_per_search = 10
+    e = estimate(s)
+    assert (e.board_searches, e.board_max_results) == (2, 35)
+    assert e.max_usd == pytest.approx(25 * 0.0007 + 10 * 0.001)
+
+
+def test_billed_cost_for_hiring_posts():
+    s = Settings()
+    assert billed_cost({"linkedin_posts": 100}, s) == pytest.approx(0.07)
