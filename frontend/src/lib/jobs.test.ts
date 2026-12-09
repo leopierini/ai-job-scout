@@ -1,7 +1,7 @@
 import { describe, expect, test } from "vitest"
 
 import type { JobOut } from "@/api/types"
-import { filterJobs, fullDay, monthYear, sortJobs } from "./jobs"
+import { filterJobs, fullDay, isPost, monthYear, sortJobs } from "./jobs"
 
 function job(pk: string, extra: Partial<JobOut> = {}): JobOut {
   return {
@@ -18,6 +18,8 @@ function job(pk: string, extra: Partial<JobOut> = {}): JobOut {
     recruiter: "",
     recruiter_title: "",
     recruiter_url: "",
+    recruiter_email: "",
+    email_checked: false,
     employment_type: "",
     salary: "",
     state: "kept",
@@ -95,5 +97,13 @@ describe("dates in the table", () => {
     expect(fullDay("2026-11-04")).toBe("4 Nov 2026")
     expect(monthYear("")).toBe("")
     expect(fullDay("soon")).toBe("")
+  })
+})
+
+describe("isPost", () => {
+  test("a row from LinkedIn hiring posts is a post; a job is not", () => {
+    expect(isPost(job("a", { source: "linkedin_posts" }))).toBe(true)
+    expect(isPost(job("b"))).toBe(false)
+    expect(isPost(job("c", { source: "sample" }))).toBe(false)
   })
 })

@@ -3,7 +3,7 @@ import threading
 
 import httpx
 import pytest
-from conftest import make_row
+from conftest import make_job, make_row
 
 from jobscout.closed import (
     BOARD_REASON,
@@ -13,6 +13,7 @@ from jobscout.closed import (
     linkedin_job_id,
     linkedin_verdicts,
 )
+from jobscout.models import POST_SOURCE
 from jobscout.sources.apify import ApifyClient
 
 RUN = rf".*acts/{CLOSED_ACTOR}/run-sync-get-dataset-items.*"
@@ -230,3 +231,27 @@ def test_progress_is_reported(respx_mock):
         check_closed(rows, ApifyClient("tok", client, sleep=lambda _s: None), client, threading.Event(),
                      progress=lambda done, total: seen.append((done, total)))  # fmt: skip
     assert seen == [(50, 61), (60, 61), (61, 61)]
+
+
+def test_a_kept_hiring_post_is_never_sent_to_the_closed_jobs_actor(respx_mock):
+    post = make_row(
+        source=POST_SOURCE, job_id="7123456789012345678", url="https://www.linkedin.com/posts/example-activity-7123"
+    )
+    with httpx.Client() as client:
+        result = _check([post], client)
+    assert result.closed == {} and result.actor_runs == 0
+    assert not respx_mock.calls
+
+
+def test_a_kept_hiring_post_is_not_counted_by_kept_linkedin(db):
+    from jobscout.cleanup import closed_candidates, kept_linkedin
+    from jobscout.models import ScoreResult
+    from jobscout.settings import Settings
+
+    jobs = [make_job(source=POST_SOURCE, job_id="p1"), make_job(source="linkedin", job_id="j1")]
+    for job in jobs:
+        db.insert_scraped([job], {job.pk: f"key-{job.pk}"})
+        db.save_score(ScoreResult(job.pk, 80, "Good match.", [], "", ""), min_score=70)
+    s = Settings()
+    assert {r.source for r in closed_candidates(db.tracked(), s.cleanup)} == {POST_SOURCE, "linkedin"}
+    assert kept_linkedin(db, s) == 1  # the post is a candidate for the rules but is never read again

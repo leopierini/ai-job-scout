@@ -42,6 +42,7 @@ Settings → Startups adds sources that LinkedIn and Indeed often miss. All are 
 
 - **Free, read from public job feeds:** Built in Europe (jobs at venture-backed European startups), Jobgether (remote jobs), the job boards venture capital firms run for the startups they back (on Getro or Consider), and the career pages of companies you follow (Ashby, Greenhouse, Lever, Recruitee, Workable, Personio and Teamtailor). They cost nothing to search, and keep only jobs that match your searches so the AI reads as few as possible: recent ones, except career pages, where every open job is read once.
 - **Through Apify, paid per job like LinkedIn:** Welcome to the Jungle (including what was Otta), Wellfound, Y Combinator's Work at a Startup, and an index of many companies' own job boards.
+- **LinkedIn hiring posts, through Apify:** posts where a founder or a manager says they are hiring for their own team, such as "I'm hiring a founder's associate to join my team at Kestrel Payments", so you know who to write to. Recruiters, agencies, company pages and job lists are set aside, and the AI reads each remaining post for the roles, the company and the place. For the best leads (at or above your minimum score) the app can look up the author's work email; personal addresses such as Gmail are never kept. LinkedIn's terms forbid reading the site automatically: turn it on only if you accept that.
 
 When a source states the salary, it is shown with the job and given to the AI.
 
@@ -81,6 +82,8 @@ Apify charges for each job it finds. The app's default actors cost about **$0.00
 
 The startup boards on Apify cost more per job: about **$0.003** for Welcome to the Jungle and Wellfound, **$0.0001** for Y Combinator and **$0.005** for company job boards. Wellfound also charges **$0.005 for each search**, which the estimate includes, plus Apify platform usage, which it doesn't. The free startup sources cost nothing.
 
+LinkedIn hiring posts cost about **$0.0007 per post** found (25 posts per search by default, so about $0.02 a search), and each work-email lookup about **$0.01 per profile**, whether or not an email is found (10 a run at most by default; set 0 to turn them off). A profile is looked up once: a later lead by the same person gets the email found before.
+
 - **The cost is shown before every run.** The top of the main screen says "Next run up to $…", worked out from your keywords, regions and results limits, next to your remaining Apify credit. It is an upper estimate: it assumes every search returns its maximum number of results (only Wellfound's platform usage and the closed-job check of jobs kept during the run are left out).
 - **Closed jobs are checked too.** Every run reads your kept LinkedIn jobs again on Apify, about **$0.0002 a job** plus $0.001 for every 50, and archives the ones that no longer take applications. Jobs from companies' own job boards (Ashby, Greenhouse, Lever and others) are checked for free. The estimate counts the jobs you already keep; new LinkedIn jobs kept during the run are checked too, which adds about $0.02 for every 100. Turn it off under **Clean up old jobs** in Settings.
 - **You rarely pay twice for the same posting.** Each search only looks back to your last run, and jobs the app has already seen are never scored again. Repeats can still happen in two ways: a small overlap (60 minutes by default) is added to each search so nothing is missed, and two searches (different keywords or regions) can find the same job. The app removes those repeats, but Apify still charges for them.
@@ -97,6 +100,8 @@ There is no account and no server run by this project. Your settings, profile, k
 
 Inside are `settings.json`, `profile.md`, `secrets.json` (your keys) and `jobscout.db` (your jobs), plus a `runtime` folder with the Python the launcher set up. `jobscout paths` prints the exact location (see below). Your keys stay in that folder and are only sent to the service they belong to, such as Apify or your AI provider. The app listens on your own computer only.
 
+With LinkedIn hiring posts on, `jobscout.db` also keeps, for each post, the author's name, headline and profile link, the post's text and, when one is found, the author's work email. These are sent only to your AI provider (to read the post), to the email actor on Apify (the profile link, for the lookup) and to the outputs you turn on (Notion, the CSV file, the webhook).
+
 **Updating:** download the new ZIP, unzip it, and double-click the launcher. Your data lives outside the app folder, so nothing is lost.
 
 ## Sending results elsewhere
@@ -105,7 +110,7 @@ Your jobs always appear in the app. Under **Settings, then Outputs** you can als
 
 - **Notion.** Create an integration at notion.so/my-integrations, add it to a Notion page, and paste its token and the page's link. The app creates the jobs database inside that page for you, then adds each new job to it. Statuses you change in Notion are read back before the next run.
 - **CSV file.** Writes your tracked jobs to a spreadsheet file you can open in Excel or Numbers. It can export after every run, and **Settings, then Data** has an Export to CSV button.
-- **Webhook.** The app sends one JSON POST per job at or above your minimum score. Jobs below the minimum are sent too if you turn on **Also send jobs below the minimum to your outputs** (under **Settings, then Profile & rules**). After a re-score, jobs that still qualify are sent again with the same `id`, so your automation can update the existing row instead of adding a new one. The body has these fields: `id`, `source`, `job_id`, `title`, `company`, `location`, `salary`, `url`, `score`, `reason`, `flags`, `status`, `start_date`, `deadline`, `posted`, `recruiter`, `recruiter_title`, `recruiter_url` and `keyword`. Use the **Send a test job** button in the app to send a sample job while you set up the receiving end.
+- **Webhook.** The app sends one JSON POST per job at or above your minimum score. Jobs below the minimum are sent too if you turn on **Also send jobs below the minimum to your outputs** (under **Settings, then Profile & rules**). After a re-score, jobs that still qualify are sent again with the same `id`, so your automation can update the existing row instead of adding a new one. The body has these fields: `id`, `source`, `job_id`, `title`, `company`, `location`, `salary`, `url`, `score`, `reason`, `flags`, `status`, `start_date`, `deadline`, `posted`, `recruiter`, `recruiter_title`, `recruiter_url`, `recruiter_email` and `keyword`. For a LinkedIn hiring post, `recruiter` is the post's author and `recruiter_email` their work email (empty when none was found). Use the **Send a test job** button in the app to send a sample job while you set up the receiving end.
 
 Webhook recipes, to reach Google Sheets, Airtable, Slack, email and more:
 

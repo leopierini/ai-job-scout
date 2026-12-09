@@ -12,6 +12,7 @@ from pathlib import Path
 
 import httpx
 
+from jobscout import _posts as posts
 from jobscout import paths
 from jobscout._text import plural
 from jobscout.cleanup import archive_closed, closed_candidates, kept_linkedin, run_cleanup
@@ -61,6 +62,10 @@ class _Printer:
         index = STEPS.index(ev.step) + 1
         title, label = STEP_TITLES[ev.step], STATUS_LABELS[ev.status]
         print(f"[{index}/{len(STEPS)}] {title} · {label} · {ev.message}", flush=True)
+        if ev.step == "score" and ev.status != "running" and "posts" in ev.data:
+            print(f"    {posts.funnel_line(ev.data['posts'])}", flush=True)
+            for entry in ev.data["posts"].get("searches", []):
+                print(f"    {posts.yield_line(entry)}", flush=True)
 
 
 @contextmanager

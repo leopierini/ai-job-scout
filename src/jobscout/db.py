@@ -12,16 +12,18 @@ from typing import Iterator, Literal
 from jobscout.errors import RunInProgress
 from jobscout.models import (
     ACTIVE_STATUSES,
+    POST_SOURCE,
     Job,
     JobRow,
     JobState,
+    PostReading,
     RunSummary,
     ScoreResult,
     Status,
     StepEvent,
 )
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 STALE_RUN_AFTER = timedelta(minutes=20)  # a running run with no sign of life for this long has crashed
 INTERRUPTED = "Interrupted"  # the error of a run whose process died before it finished
 
@@ -43,6 +45,8 @@ CREATE TABLE IF NOT EXISTS jobs (
     recruiter_url TEXT NOT NULL DEFAULT '',
     employment_type TEXT NOT NULL DEFAULT '',
     salary TEXT NOT NULL DEFAULT '',
+    recruiter_email TEXT NOT NULL DEFAULT '',
+    email_checked INTEGER NOT NULL DEFAULT 0,
     state TEXT NOT NULL,
     status TEXT NOT NULL,
     score INTEGER,
@@ -93,13 +97,19 @@ CREATE TABLE IF NOT EXISTS run_events (
 
 # Columns added after version 1, with their definitions: older databases gain them on open.
 _ADDED_COLUMNS = {
-    "jobs": {"restored": "INTEGER NOT NULL DEFAULT 0", "salary": "TEXT NOT NULL DEFAULT ''"},
+    "jobs": {
+        "restored": "INTEGER NOT NULL DEFAULT 0",
+        "salary": "TEXT NOT NULL DEFAULT ''",
+        "recruiter_email": "TEXT NOT NULL DEFAULT ''",
+        "email_checked": "INTEGER NOT NULL DEFAULT 0",
+    },
     "runs": {"heartbeat_at": "TEXT"},
 }
 
 _JOB_COLUMNS = (
     "source", "job_id", "title", "company", "location", "url", "description", "posted",
     "keyword", "area", "recruiter", "recruiter_title", "recruiter_url", "employment_type", "salary",
+    "recruiter_email",
 )  # fmt: skip
 
 
@@ -130,6 +140,7 @@ def _job_row(r: sqlite3.Row) -> JobRow:
         start_date=r["start_date"],
         deadline=r["deadline"],
         archived_reason=r["archived_reason"],
+        email_checked=bool(r["email_checked"]),
         restored=bool(r["restored"]),
         dedup_key=r["dedup_key"],
         first_seen_at=r["first_seen_at"],
@@ -257,6 +268,50 @@ class Database:
             "UPDATE jobs SET score = ?, reason = ?, flags = ?, start_date = ?, deadline = ?, state = ? WHERE pk = ?",
             (r.score, r.reason, json.dumps(r.flags), r.start_date, r.deadline, state.value),
         )
+
+    def save_post_reading(self, r: PostReading, title: str, min_score: int, dedup_key: str) -> None:
+        """Store what the AI read from a LinkedIn post: the post becomes a lead (kept or below the
+        threshold, as `save_score` decides) with the roles as its title and the seniority as its type."""
+        state = JobState.KEPT if r.score >= min_score else JobState.BELOW_THRESHOLD
+        employment_type = "" if r.seniority == "unknown" else r.seniority.capitalize()
+        self._update_job(
+            r.pk,
+            "UPDATE jobs SET title = ?, company = ?, location = ?, employment_type = ?, score = ?, reason = ?,"
+            " flags = ?, start_date = ?, deadline = ?, dedup_key = ?, state = ? WHERE pk = ?",
+            (
+                title, r.company, r.location, employment_type, r.score, r.reason,
+                json.dumps(r.flags), r.start_date, r.deadline, dedup_key, state.value,
+            ),
+        )  # fmt: skip
+
+    def set_aside(self, pk: str, reason: str) -> None:
+        """Set a post aside (excluded) with the reason, without scoring it."""
+        self._update_job(pk, "UPDATE jobs SET state = ?, reason = ? WHERE pk = ?", (JobState.EXCLUDED.value, reason))
+
+    def email_candidates(self, limit: int) -> list[JobRow]:
+        """Kept, live post leads with a profile link and no email lookup yet, best score first.
+        Not interested and Rejected leads are left out."""
+        skipped = [Status.NOT_INTERESTED.value, Status.REJECTED.value]
+        rows = self._query(
+            "SELECT * FROM jobs WHERE source = ? AND state = ? AND archived_reason IS NULL"
+            f" AND status NOT IN ({_marks(skipped)}) AND recruiter_url != '' AND recruiter_email = ''"
+            " AND email_checked = 0 ORDER BY score DESC, first_seen_at, rowid LIMIT ?",
+            (POST_SOURCE, JobState.KEPT.value, *skipped, limit),
+        )
+        return [_job_row(r) for r in rows]
+
+    def checked_profiles(self) -> list[tuple[str, str]]:
+        """(profile link, email or "") of every post lead whose profile was already looked up."""
+        rows = self._query(
+            "SELECT recruiter_url, recruiter_email FROM jobs WHERE source = ? AND email_checked = 1"
+            " AND recruiter_url != '' ORDER BY rowid",
+            (POST_SOURCE,),
+        )
+        return [(r["recruiter_url"], r["recruiter_email"]) for r in rows]
+
+    def set_email_checked(self, pk: str, email: str) -> None:
+        """Record that the lead's profile was looked up; `email` is "" when none was found."""
+        self._update_job(pk, "UPDATE jobs SET email_checked = 1, recruiter_email = ? WHERE pk = ?", (email,))
 
     def set_status(self, pk: str, status: Status) -> None:
         """A real status change also ends a restore's exemption from cleanup."""

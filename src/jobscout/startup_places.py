@@ -88,7 +88,7 @@ def formats(keys: list[str]) -> dict[str, list[str]]:
 
 _FIELDS = {"builtineurope": "countries", "himalayas": "countries"}  # every other source calls it `locations`
 # Sources that take the shared searches but have no places: one feed each, kept to jobs open to Europe.
-_SEARCH_ONLY = ("remotive", "remoteok")
+_SEARCH_ONLY = ("remotive", "remoteok", "linkedin_posts")
 
 
 def apply_shared(s: "Settings") -> "Settings":

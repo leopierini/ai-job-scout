@@ -34,11 +34,23 @@ class SearchArea:
 
 
 @dataclass
+class SearchYield:
+    """What one search of an area returned: the role phrase as the user wrote it, and how many posts passed."""
+
+    phrase: str
+    language: str  # "en" | "it"
+    found: int  # items the actor returned, all of them billed
+    passed: list[str]  # pks of the posts that passed the free filters, in the order returned
+
+
+@dataclass
 class AreaResult:
     jobs: list[Job]
     billed: int
     complete: bool
     error: SearchError | None = None
+    set_aside: dict[str, int] = field(default_factory=dict)  # posts dropped for free, by reason
+    searches: list[SearchYield] = field(default_factory=list)  # one per search that ran, for sources that report it
 
 
 def as_str(value: object) -> str:

@@ -6,7 +6,9 @@ from conftest import make_job
 from jobscout.db import Database
 from jobscout.errors import RunInProgress
 from jobscout.models import (
+    POST_SOURCE,
     JobState,
+    PostReading,
     RunSummary,
     ScoreResult,
     Status,
@@ -305,7 +307,7 @@ def test_database_persists_and_sets_pragmas(jobscout_home):
     d = Database(path)
     j = make_job(job_id="1")
     d.insert_scraped([j], {j.pk: "k"})
-    assert d._conn.execute("PRAGMA user_version").fetchone()[0] == 3
+    assert d._conn.execute("PRAGMA user_version").fetchone()[0] == 4
     assert d._conn.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
     d.close()
     d2 = Database(path)
@@ -338,6 +340,161 @@ def test_older_database_gains_new_columns(jobscout_home):
     row = d.get(j.pk)
     assert row.restored is False and row.salary == "EUR 30,000–36,000 a year"
     d.close()
+
+
+def test_version_3_database_gains_email_columns(jobscout_home):
+    import sqlite3
+
+    path = jobscout_home / "v3.db"
+    old = sqlite3.connect(path)
+    old.execute("CREATE TABLE jobs (pk TEXT PRIMARY KEY, source TEXT NOT NULL, job_id TEXT NOT NULL,"
+                " title TEXT NOT NULL, company TEXT NOT NULL, location TEXT NOT NULL, url TEXT NOT NULL,"
+                " description TEXT NOT NULL, posted TEXT NOT NULL, keyword TEXT NOT NULL, area TEXT NOT NULL,"
+                " recruiter TEXT NOT NULL DEFAULT '', recruiter_title TEXT NOT NULL DEFAULT '',"
+                " recruiter_url TEXT NOT NULL DEFAULT '', employment_type TEXT NOT NULL DEFAULT '',"
+                " salary TEXT NOT NULL DEFAULT '', state TEXT NOT NULL, status TEXT NOT NULL, score INTEGER,"
+                " reason TEXT NOT NULL DEFAULT '', flags TEXT NOT NULL DEFAULT '[]',"
+                " start_date TEXT NOT NULL DEFAULT '', deadline TEXT NOT NULL DEFAULT '', archived_reason TEXT,"
+                " restored INTEGER NOT NULL DEFAULT 0, dedup_key TEXT NOT NULL DEFAULT '',"
+                " first_seen_at TEXT NOT NULL, status_updated_at TEXT NOT NULL)")  # fmt: skip
+    old.execute("PRAGMA user_version = 3")
+    old.commit()
+    old.close()
+    d = Database(path)
+    columns = {r["name"] for r in d._conn.execute("PRAGMA table_info(jobs)")}
+    assert {"recruiter_email", "email_checked"} <= columns
+    assert d._conn.execute("PRAGMA user_version").fetchone()[0] == 4
+    d.close()
+
+
+def test_recruiter_email_round_trips(db):
+    j = make_job(job_id="1", recruiter_email="mara@kestrel.example")
+    db.insert_scraped([j], {j.pk: "k"})
+    row = db.get(j.pk)
+    assert row.recruiter_email == "mara@kestrel.example"
+    assert row.email_checked is False
+
+
+def _post(db, job_id, **kw):
+    """Store a fictional post lead (scraped, not yet read); `kw` overrides Job fields."""
+    j = make_job(source=POST_SOURCE, job_id=job_id, title="LinkedIn post", **kw)
+    db.insert_scraped([j], {j.pk: f"p{job_id}"})
+    return j.pk
+
+
+def _reading(pk, **kw):
+    fields = dict(
+        pk=pk, hirer="own_team", roles=["Data Analyst", "ML Engineer"], company="Fjord Labs",
+        location="Oslo, Norway", seniority="senior", score=82, reason="Hiring for her own team",
+        flags=["remote"], start_date="2026-11-01", deadline="2026-10-30",
+    )  # fmt: skip
+    fields.update(kw)
+    return PostReading(**fields)
+
+
+def _lead(db, job_id, score=80, url="https://example.com/in/mara", **kw):
+    """A post lead that is read, kept and has a profile link, so it is an email candidate."""
+    pk = _post(db, job_id, recruiter_url=url, **kw)
+    db.save_post_reading(_reading(pk, score=score), "Data Analyst", 70, f"d{job_id}")
+    return pk
+
+
+def test_save_post_reading_writes_the_reading_and_keeps_a_good_one(db):
+    pk = _post(db, "1")
+    db.save_post_reading(_reading(pk), "Data Analyst, ML Engineer", 70, "fjord-key")
+    row = db.get(pk)
+    assert row.title == "Data Analyst, ML Engineer"
+    assert row.company == "Fjord Labs" and row.location == "Oslo, Norway"
+    assert row.employment_type == "Senior"
+    assert (row.score, row.reason, row.flags) == (82, "Hiring for her own team", ["remote"])
+    assert (row.start_date, row.deadline) == ("2026-11-01", "2026-10-30")
+    assert row.dedup_key == "fjord-key"
+    assert row.state == JobState.KEPT and row.status == Status.TO_REVIEW
+
+
+def test_save_post_reading_below_the_threshold_and_at_it(db):
+    low, edge = _post(db, "1"), _post(db, "2")
+    db.save_post_reading(_reading(low, score=69), "t", 70, "k1")
+    db.save_post_reading(_reading(edge, score=70), "t", 70, "k2")
+    assert db.get(low).state == JobState.BELOW_THRESHOLD
+    assert db.get(edge).state == JobState.KEPT
+
+
+def test_save_post_reading_employment_type_from_seniority(db):
+    expected = {
+        "intern": "Intern", "junior": "Junior", "mid": "Mid",
+        "senior": "Senior", "lead": "Lead", "unknown": "",
+    }  # fmt: skip
+    for i, (seniority, label) in enumerate(expected.items()):
+        pk = _post(db, str(i))
+        db.save_post_reading(_reading(pk, seniority=seniority), "t", 70, f"k{i}")
+        assert db.get(pk).employment_type == label
+
+
+def test_set_aside_excludes_with_a_reason_and_leaves_the_rest(db):
+    pk = _post(db, "1")
+    db.set_aside(pk, "Recruiting for a client")
+    row = db.get(pk)
+    assert row.state == JobState.EXCLUDED and row.reason == "Recruiting for a client"
+    assert row.score is None and row.status == Status.TO_REVIEW
+
+
+def test_post_setters_refuse_an_unknown_job(db):
+    for call in (
+        lambda: db.save_post_reading(_reading("linkedin_posts:nope"), "t", 70, "k"),
+        lambda: db.set_aside("linkedin_posts:nope", "why"),
+        lambda: db.set_email_checked("linkedin_posts:nope", ""),
+    ):
+        with pytest.raises(KeyError):
+            call()
+
+
+def test_set_email_checked_stores_the_email_or_an_empty_miss(db):
+    found, missed = _lead(db, "1"), _lead(db, "2")
+    db.set_email_checked(found, "mara@kestrel.example")
+    db.set_email_checked(missed, "")
+    assert db.get(found).recruiter_email == "mara@kestrel.example" and db.get(found).email_checked is True
+    assert db.get(missed).recruiter_email == "" and db.get(missed).email_checked is True
+
+
+def test_email_candidates_picks_only_unchecked_kept_post_leads_with_a_profile(db):
+    good = _lead(db, "1")
+    below = _post(db, "2", recruiter_url="https://example.com/in/b")
+    db.save_post_reading(_reading(below, score=10), "t", 70, "kb")
+    archived = _lead(db, "3")
+    db.archive(archived, "old")
+    not_interested = _lead(db, "4")
+    db.set_status(not_interested, Status.NOT_INTERESTED)
+    rejected = _lead(db, "5")
+    db.set_status(rejected, Status.REJECTED)
+    no_link = _lead(db, "6", url="")
+    checked = _lead(db, "7")
+    db.set_email_checked(checked, "")
+    has_email = _lead(db, "8")
+    db.set_email_checked(has_email, "x@kestrel.example")
+    unread = _post(db, "9", recruiter_url="https://example.com/in/u")
+    job = make_job(job_id="10", recruiter_url="https://example.com/in/j")  # a LinkedIn job, not a post
+    db.insert_scraped([job], {job.pk: "kj"})
+    db.save_score(ScoreResult(job.pk, 90, "r", [], "", ""), min_score=70)
+    skipped = {below, archived, not_interested, rejected, no_link, checked, has_email, unread, job.pk}
+    assert [r.pk for r in db.email_candidates(10)] == [good]
+    assert good not in skipped
+
+
+def test_email_candidates_keeps_statuses_worth_a_message(db):
+    pks = [_lead(db, str(i)) for i in range(4)]
+    for pk, status in zip(pks, [Status.INTERESTED, Status.APPLIED, Status.INTERVIEWING, Status.OFFER]):
+        db.set_status(pk, status)
+    assert {r.pk for r in db.email_candidates(10)} == set(pks)
+
+
+def test_email_candidates_order_by_score_then_age_and_limit(db):
+    first = _lead(db, "1", score=75)
+    best = _lead(db, "2", score=95)
+    tie = _lead(db, "3", score=75)
+    assert [r.pk for r in db.email_candidates(10)] == [best, first, tie]
+    assert [r.pk for r in db.email_candidates(2)] == [best, first]
+    assert db.email_candidates(0) == []
 
 
 def test_usable_from_another_thread(db):

@@ -33,6 +33,10 @@ export interface JobOut {
   recruiter: string
   recruiter_title: string
   recruiter_url: string
+  /** The poster's work email, found by the lookup for a LinkedIn hiring post; "" when none. */
+  recruiter_email: string
+  /** True once a work email was looked up for this row, found or not. */
+  email_checked: boolean
   employment_type: string
   /** As the source states it, e.g. "EUR 38,000–45,000 a year"; "" when not stated. */
   salary: string
@@ -67,6 +71,7 @@ export type CountKey =
   | "billed_wellfound"
   | "billed_yc"
   | "billed_atsindex"
+  | "billed_linkedin_posts"
   | "new"
   | "duplicates"
   | "excluded"
@@ -76,6 +81,10 @@ export type CountKey =
   | "failed_scoring"
   | "delivered"
   | "delivery_failed"
+  | "posts_set_aside"
+  | "posts_not_own_team"
+  | "emails_looked_up"
+  | "emails_found"
 
 export interface RunOut {
   id: number
@@ -253,6 +262,19 @@ export interface ApifyBoardSettings {
 
 export type ApifyBoardName = "wttj" | "wellfound" | "yc" | "atsindex"
 
+/** LinkedIn posts by people hiring for their own team, searched through an Apify actor. */
+export interface LinkedInPostsSettings {
+  enabled: boolean
+  actor: string
+  /** Role phrases; empty: the shared searches at the top of the Startups tab. */
+  queries: string[]
+  /** 1 to 100. */
+  max_posts_per_search: number
+  price_per_result: number
+  /** 0 to 50; 0 turns the work-email lookup off. */
+  max_email_lookups_per_run: number
+}
+
 /** GET /api/startup-places: what "Places" at the top of the Startups tab offers. Key: a country code, "europe" or "remote". */
 export interface StartupPlace {
   key: string
@@ -363,6 +385,7 @@ export interface Settings {
   wellfound: ApifyBoardSettings
   yc: ApifyBoardSettings
   atsindex: ApifyBoardSettings
+  linkedin_posts: LinkedInPostsSettings
   /** "Places" at the top of the Startups tab: keys from GET /api/startup-places. */
   startup_places: string[]
   /** "Searches" at the top of the Startups tab: every startup source but career pages uses them when its own are empty. */

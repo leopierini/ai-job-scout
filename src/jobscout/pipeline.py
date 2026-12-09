@@ -9,22 +9,25 @@ import httpx
 
 from jobscout import _dedup as dedup
 from jobscout import _output_sync as sync
+from jobscout import _posts as posts
 from jobscout import _search as search
+from jobscout import emails
 from jobscout._steps import STEPS, UNEXPECTED, StepResult, StepRunner, ignore  # noqa: F401 - STEPS is public here
 from jobscout._text import plural
 from jobscout.cleanup import ClosedChecker, archive_closed, closed_candidates, run_cleanup
 from jobscout.closed import ClosedCheck, Progress, check_closed
 from jobscout.costs import APIFY_BOARDS, PAID_SOURCES, billed_cost, closed_check_cost
 from jobscout.db import Database
-from jobscout.errors import ConfigError, NotionError
-from jobscout.models import JobRow, JobState, RunSummary, ScoreResult, StepEvent
+from jobscout.errors import ApifyError, ConfigError, NotionError
+from jobscout.models import HIRERS, POST_SOURCE, JobRow, JobState, PostReading, RunSummary, ScoreResult, StepEvent
 from jobscout.normalize import PlaceMatcher, TermMatcher, dedup_key
 from jobscout.outputs.notion import NotionClient
 from jobscout.outputs.webhook import WebhookOutput
+from jobscout.scoring.parse import post_title
 from jobscout.scoring.providers import FakeProvider, Provider, make_provider
-from jobscout.scoring.scorer import ScoreOutcome, score_jobs
+from jobscout.scoring.scorer import read_posts, score_jobs
 from jobscout.settings import OutputSettings, Secrets, Settings
-from jobscout.sources import Source
+from jobscout.sources import AreaResult, SearchYield, Source
 from jobscout.sources import sample as sample_mode
 from jobscout.sources.apify import ApifyClient
 from jobscout.sources.atsindex import AtsIndexSource
@@ -36,7 +39,8 @@ from jobscout.sources.jobgether import JobgetherSource
 from jobscout.sources.remoteok import RemoteOkSource
 from jobscout.sources.remotive import RemotiveSource
 from jobscout.sources.linkedin import LinkedInSource
-from jobscout.sources.sample import SampleSource, sample_answers
+from jobscout.sources.linkedin_posts import LinkedInPostsSource, languages_for
+from jobscout.sources.sample import SamplePostsSource, SampleSource, sample_answers, sample_post_answers
 from jobscout.sources.vcboards import VcBoardsSource
 from jobscout.sources.wellfound import WellfoundSource
 from jobscout.sources.wttj import WttjSource
@@ -45,10 +49,32 @@ from jobscout.startup_places import apply_shared
 
 COUNT_KEYS = (
     "archived", "closed", "searched", "billed_linkedin", "billed_indeed", *(f"billed_{name}" for name in APIFY_BOARDS),
-    "new", "duplicates", "excluded", "scored", "kept", "below", "failed_scoring", "delivered", "delivery_failed",
+    f"billed_{POST_SOURCE}", "new", "duplicates", "excluded", "scored", "kept", "below", "failed_scoring",
+    "delivered", "delivery_failed", "posts_set_aside", "posts_not_own_team", "emails_looked_up", "emails_found",
 )  # fmt: skip
 
 _APIFY_BOARD_SOURCES = {"wttj": WttjSource, "wellfound": WellfoundSource, "yc": YcSource, "atsindex": AtsIndexSource}
+
+
+_AfterSave = Callable[[list[ScoreResult], list[str]], None]  # scores still sent to outputs; posts that left them
+
+
+class _PostSearches:
+    """What this run's searches of LinkedIn posts found, for the Score step's funnel and yield per search."""
+
+    def __init__(self) -> None:
+        self.found = 0
+        self.set_aside: dict[str, int] = {}
+        self.searches: list[SearchYield] = []
+
+    def add(self, result: AreaResult) -> None:
+        self.found += sum(s.found for s in result.searches)  # every item returned, the ones set aside included
+        for reason, n in result.set_aside.items():
+            self.set_aside[reason] = self.set_aside.get(reason, 0) + n
+        self.searches += result.searches
+
+    def passed(self) -> set[str]:
+        return {pk for s in self.searches for pk in s.passed}
 
 
 class _Heartbeat:
@@ -79,6 +105,7 @@ class Pipeline(StepRunner):
         cancel: threading.Event | None = None,
         client: httpx.Client | None = None,
         closed_check: ClosedChecker | None = None,
+        apify: ApifyClient | None = None,
     ) -> None:
         super().__init__(db, on_event, cancel)
         self._settings = settings
@@ -93,11 +120,16 @@ class Pipeline(StepRunner):
         self._closed_check = closed_check  # None: jobs that stopped taking applications are not looked for
         self._checked: set[str] | None = None  # pks checked for closing this run; None: not checked at cleanup
         self._closed_cost = 0.0
+        self._apify = apify  # None: no work email is looked up (a sample run, a re-score, or the lookup is off)
+        self._email_cost = 0.0
         self._start_time = now()
         self._counts: dict[str, int] = {}
         self._billed: dict[str, int] = {}
         self._notion_blocked = False  # Notion's statuses couldn't be read: push nothing there this run
         self._found_now: set[str] = set()  # pks this run's search inserted
+        self._post_searches: _PostSearches | None = None  # None: the posts source did not search this run
+        self._not_own_team: dict[str, int] = {}  # posts the AI read as not from the hiring team, by hirer
+        self._posts_scored = 0  # posts the AI read as from the hiring team
 
     def close(self) -> None:
         if self._client is not None:
@@ -119,7 +151,7 @@ class Pipeline(StepRunner):
                 "search": lambda: self._search(override_days),
                 "filter": self._filter,
                 "score": self._score,
-                "save": self._save,
+                "save": lambda: self._save(look_up_emails=True),
             },
             run_id,
         )
@@ -139,8 +171,12 @@ class Pipeline(StepRunner):
         self._closed = set()
         self._checked = None
         self._closed_cost = 0.0
+        self._email_cost = 0.0
         self._notion_blocked = False
         self._found_now = set()
+        self._post_searches = None
+        self._not_own_team = {h: 0 for h in HIRERS if h != "own_team"}
+        self._posts_scored = 0
         status, error = "error", UNEXPECTED
         try:
             status, error = self._run_steps(steps)
@@ -152,7 +188,7 @@ class Pipeline(StepRunner):
                 run_id=self._run_id,
                 status=status,
                 counts=dict(self._counts),
-                cost_usd=billed_cost(self._billed, self._settings) + self._closed_cost,
+                cost_usd=billed_cost(self._billed, self._settings) + self._closed_cost + self._email_cost,
                 error=error,
             )
             self._db.finish_run(self._run_id, summary)
@@ -264,6 +300,10 @@ class Pipeline(StepRunner):
             self._billed[source.name] = self._billed.get(source.name, 0) + result.billed
             if f"billed_{source.name}" in self._counts:
                 self._counts[f"billed_{source.name}"] += result.billed
+            if source.name == POST_SOURCE:
+                self._post_searches = self._post_searches or _PostSearches()
+                self._post_searches.add(result)
+                self._counts["posts_set_aside"] += sum(result.set_aside.values())
             error = result.error
             complete = result.complete and error is None
             areas.append(
@@ -325,11 +365,11 @@ class Pipeline(StepRunner):
             return StepResult("No AI provider configured", status="skipped")
         cap = self._settings.scoring.max_jobs_per_run
         waiting = self._db.jobs_in_state(JobState.SCRAPED)
-        batch = waiting if cap is None else waiting[:cap]
-        outcome = self._score_rows(batch, self._provider)
-        self._check_cancel(f"{len(outcome.results)} of {len(batch)} scored")
-        retry = len(outcome.failed) + len(waiting) - len(batch)
-        return self._score_result(outcome, len(batch), f"{retry} will be retried next run" if retry else None)
+        batch = waiting if cap is None else waiting[:cap]  # the cap counts jobs and posts together
+        scored, failed, errors = self._score_rows(batch, self._provider)
+        self._check_cancel(f"{scored} of {len(batch)} scored")
+        retry = failed + len(waiting) - len(batch)
+        return self._score_result(scored, errors, len(batch), f"{retry} will be retried next run" if retry else None)
 
     def _rescore(self) -> StepResult:
         """Score the candidates in place: a job whose new score fails keeps its previous score and state."""
@@ -351,25 +391,41 @@ class Pipeline(StepRunner):
         rows = [row for pk in self._db.rescore_candidates() if (row := self._db.get(pk)) is not None]
         not_archived = 0
 
-        def requeue(results: list[ScoreResult]) -> None:
+        def requeue(results: list[ScoreResult], dropped: list[str]) -> None:
             nonlocal not_archived
             not_archived += sync.mark_rescored(
                 self._db, notion, results, cfg.min_score, cfg.send_below_threshold, self._beat
             )
+            # A post set aside leaves every output as a job that fell below the minimum does, whatever
+            # `send_below_threshold` says: a score under any minimum (0 to 100) and "below not sent".
+            gone = [ScoreResult(pk, -1, "", [], "", "") for pk in dropped]
+            not_archived += sync.mark_rescored(self._db, notion, gone, cfg.min_score, False, self._beat)
 
-        outcome = self._score_rows(rows, self._provider, requeue)
-        self._check_cancel(f"{len(outcome.results)} of {len(rows)} scored")
-        unchanged = len(rows) - len(outcome.results)
-        result = self._score_result(outcome, len(rows), f"{plural(unchanged, 'job')} kept {'its' if unchanged == 1 else 'their'} previous score" if unchanged else None)
+        scored, _failed, errors = self._score_rows(rows, self._provider, requeue)
+        self._check_cancel(f"{scored} of {len(rows)} scored")
+        unchanged = len(rows) - scored
+        result = self._score_result(scored, errors, len(rows), f"{plural(unchanged, 'job')} kept {'its' if unchanged == 1 else 'their'} previous score" if unchanged else None)
         if not_archived:
             notes.append(f"{plural(not_archived, 'Notion page')} not archived")
         result.message = " · ".join([result.message, *notes])
         return result
 
     def _score_rows(
-        self, rows: list[JobRow], provider: Provider, after_save: Callable[[list[ScoreResult]], None] | None = None
-    ) -> ScoreOutcome:
+        self, rows: list[JobRow], provider: Provider, after_save: _AfterSave | None = None
+    ) -> tuple[int, int, list[str]]:
+        """Score the jobs with the job prompt, then read the posts with the post prompt, each in their own batches.
+        Returns how many the AI answered, how many it did not, and the errors. `after_save` gets each batch's
+        scores still meant for the outputs and the pks of the posts that left them."""
         cfg = self._settings.scoring
+        jobs = [r for r in rows if r.source != POST_SOURCE]
+        post_rows = {r.pk: r for r in rows if r.source == POST_SOURCE}
+        total = len(rows)
+
+        def progress(offset: int) -> Callable[[int, int], None]:
+            def report(done: int, _total: int) -> None:
+                self._emit("running", f"{offset + done} of {total} scored", offset + done, total)
+
+            return report
 
         def save(results: list[ScoreResult]) -> None:
             # Each batch is saved as soon as it is paid for: a crash later in the step loses nothing.
@@ -378,38 +434,92 @@ class Pipeline(StepRunner):
                 self._counts["kept" if r.score >= cfg.min_score else "below"] += 1
             self._counts["scored"] += len(results)
             if after_save is not None:
-                after_save(results)
+                after_save(results, [])
 
         provider = _Heartbeat(provider, self._beat)
+        today = self._now().date()
         outcome = score_jobs(
-            list(rows), provider, self._profile_md, cfg, self._now().date(),
-            lambda done, total: self._emit("running", f"{done} of {total} scored", done, total),
-            self._cancel, on_results=save,
-        )  # fmt: skip
-        self._counts["failed_scoring"] += len(outcome.failed)
-        return outcome
+            jobs, provider, self._profile_md, cfg, today, progress(0), self._cancel, on_results=save
+        )
+        answered, failed, errors = len(outcome.results), len(outcome.failed), list(outcome.errors)
+        if post_rows:
+            read = read_posts(
+                list(post_rows.values()), provider, self._profile_md, cfg, today, progress(len(jobs)), self._cancel,
+                on_results=lambda readings: self._save_readings(readings, post_rows, after_save),
+            )  # fmt: skip
+            answered, failed, errors = answered + len(read.results), failed + len(read.failed), errors + read.errors
+        self._counts["failed_scoring"] += failed
+        return answered, failed, errors
 
-    def _score_result(self, outcome: ScoreOutcome, total: int, note: str | None) -> StepResult:
+    def _save_readings(
+        self, readings: list[PostReading], rows: dict[str, JobRow], after_save: _AfterSave | None
+    ) -> None:
+        """Store what the AI read in one batch of posts. Only "own_team" makes a lead (kept or below, as a job), and
+        not in an excluded place; any other hirer is set aside with the AI's reason, whatever its score."""
+        cfg, f = self._settings.scoring, self._settings.filters
+        places = PlaceMatcher(f.excluded_countries, f.excluded_cities)
+        leads: list[ScoreResult] = []
+        dropped: list[str] = []
+        for r in readings:
+            if r.hirer != "own_team":
+                self._db.set_aside(r.pk, r.reason or posts.NOT_FROM_TEAM)
+                self._not_own_team[r.hirer] = self._not_own_team.get(r.hirer, 0) + 1
+                self._counts["posts_not_own_team"] += 1
+                dropped.append(r.pk)
+                continue
+            self._posts_scored += 1
+            title = post_title(r.roles)
+            key = posts.post_dedup_key(rows[r.pk].recruiter_url, title)
+            self._db.save_post_reading(r, title, cfg.min_score, key)
+            if places.match(r.location):  # read from the post just now: a lead there never reaches an output
+                self._db.set_aside(r.pk, posts.EXCLUDED_PLACE)
+                self._counts["excluded"] += 1
+                dropped.append(r.pk)
+                continue
+            self._counts["kept" if r.score >= cfg.min_score else "below"] += 1
+            self._counts["scored"] += 1
+            leads.append(ScoreResult(r.pk, r.score, r.reason, r.flags, r.start_date, r.deadline))
+        if after_save is not None:
+            after_save(leads, dropped)
+
+    def _score_result(self, scored: int, errors: list[str], total: int, note: str | None) -> StepResult:
         """Message "{done} of {total} scored"; the step fails only when every job failed with an AI error."""
-        scored = len(outcome.results)
         message = f"{scored} of {total} scored"
         if note:
             message += f" · {note}"
-        if outcome.errors:
-            message += f" · {outcome.errors[0]}"
-        if total and not scored and outcome.errors:
-            return StepResult(message, "error", scored, total, {"errors": outcome.errors}, outcome.errors[0])
-        return StepResult(message, done=scored, total=total, data={"errors": outcome.errors})
+        if errors:
+            message += f" · {errors[0]}"
+        if not_own := sum(self._not_own_team.values()):
+            message += f" · {plural(not_own, 'post')} not from the hiring team"
+        data: dict = {"errors": errors}
+        if self._post_searches is not None:
+            data["posts"] = self._posts_data(self._post_searches)
+        if total and not scored and errors:
+            return StepResult(message, "error", scored, total, data, errors[0])
+        return StepResult(message, done=scored, total=total, data=data)
+
+    def _posts_data(self, found: _PostSearches) -> dict:
+        """The Score step's account of this run's posts: the funnel, and what each search gave."""
+        return {
+            "found": found.found,
+            "set_aside": dict(found.set_aside),
+            "seen_before": len(found.passed() - self._found_now),
+            "not_own_team": dict(self._not_own_team),
+            "scored": self._posts_scored,
+            "searches": posts.search_yield(self._db, found.searches, self._settings.scoring.min_score),
+        }
 
     # --- 5. save ----------------------------------------------------------
 
-    def _save(self) -> StepResult:
+    def _save(self, look_up_emails: bool = False) -> StepResult:
+        """`look_up_emails`: a run (never a re-score) looks up the leads' work emails before anything is sent."""
         self._counts["duplicates"] += dedup.drop_kept_duplicates(self._db)
         closed: list[tuple[str, str]] = []
         note = ""
         if self._checked is not None and not self._notion_blocked:  # checked at cleanup: now the jobs kept since
             closed, note = self._archive_closed(closed_candidates(self._db.tracked(), self._settings.cleanup))
             self._counts["archived"] += len(closed)
+        email_note = self._look_up_emails() if look_up_emails else ""
         csv_note = sync.auto_export_csv(self._db, self._settings.outputs.csv)
         include_below = self._settings.scoring.send_below_threshold
         sends: list[Callable[[], bool]] = []
@@ -418,9 +528,16 @@ class Pipeline(StepRunner):
             # The webhook gets each job once; only Notion follows status changes.
             for row in self._db.deliveries_needed(sync.WEBHOOK, include_below, sync_status=False):
                 sends.append(lambda row=row: sync.deliver_webhook(self._db, hook, row))
+        email_left_out = False
         if self._notion is not None and not self._notion_blocked:
             notion, database_id = self._notion, self._settings.outputs.notion.database_id
-            for row in self._db.deliveries_needed(sync.NOTION, include_below):
+            notion_rows = self._db.deliveries_needed(sync.NOTION, include_below)
+            if any(row.recruiter_email for row in notion_rows):
+                try:  # once per run, before the first send: an older database may lack the email property
+                    notion.ensure_email_property(database_id)
+                except NotionError:
+                    notion.include_email, email_left_out = False, True
+            for row in notion_rows:
                 sends.append(lambda row=row: sync.deliver_notion(self._db, notion, database_id, row))
         delivered = failed = 0
 
@@ -440,9 +557,53 @@ class Pipeline(StepRunner):
             final += f" · {len(closed)} closed"
         if note:
             final += f" · closed-job check: {note}"
+        if email_note:
+            final += f" · {email_note}"
         if csv_note:
             final += f" · {csv_note}"
+        if email_left_out:
+            final += " · emails left out of Notion this run"
         return StepResult(final, done=delivered + failed, total=len(sends))
+
+    def _look_up_emails(self) -> str:
+        """Look up a work email for the best kept leads, before the CSV and the first send, so they carry it.
+        Returns the Save message's part ("" when nothing was looked up). An Apify error fails nothing."""
+        cap = self._settings.linkedin_posts.max_email_lookups_per_run
+        if self._apify is None or cap <= 0:
+            return ""
+        rows = self._db.email_candidates(cap)  # read now: a lead marked Not interested since scoring is left out
+        if not rows:
+            return ""
+        if self._cancel.is_set():  # nothing paid for after a cancel; the send loop below stops the step
+            return ""
+        # Free first: a link with no profile in it can never be matched, and a profile looked up before keeps
+        # that lookup's answer. Neither is sent (or paid for) again.
+        settled, rows = emails.settle(rows, emails.known_emails(self._db.checked_profiles()))
+        copied = self._store_emails(settled)
+        if not rows:
+            return f"{plural(copied, 'email')} found" if copied else ""
+        self._emit("running", f"Looking up {plural(len(rows), 'email')}")
+        try:
+            found = emails.look_up(rows, self._apify)
+        except ApifyError as exc:
+            return f"email lookup: {emails.lookup_error(exc)}"
+        self._email_cost += emails.profiles_sent(rows) * emails.EMAIL_PRICE_USD  # billed, answer or not
+        if not found:  # nothing usable came back: marking the leads would lose them for good
+            parts = [f"{plural(copied, 'email')} found"] if copied else []
+            return " · ".join([*parts, "email lookup: no usable answer from the actor; tried again next run"])
+        n = self._store_emails(found)
+        self._counts["emails_looked_up"] += len(found)
+        return f"{plural(n + copied, 'email')} found"
+
+    def _store_emails(self, found: dict[str, str]) -> int:
+        """Mark each lead as looked up with its email ("" for none); returns how many got one."""
+        for pk, email in found.items():
+            self._db.set_email_checked(pk, email)
+            if email:
+                sync.requeue(self._db, pk)  # an output that already has the lead gets it again, with the email
+        n = sum(1 for email in found.values() if email)
+        self._counts["emails_found"] += n
+        return n
 
 
 def build_pipeline(
@@ -466,9 +627,10 @@ def build_pipeline(
     if sample:
         quiet = settings.model_copy(update={"outputs": OutputSettings()})
         pace = sample_mode.PACE_SECONDS if paced else 0.0  # read through the module so tests can set it to 0
+        provider = FakeProvider(answers=sample_answers() | sample_post_answers(), delay=pace, cancel=cancel)
         return Pipeline(
             quiet, secrets, db, profile_md,
-            [SampleSource(cancel, pace=pace)], FakeProvider(answers=sample_answers(), delay=pace, cancel=cancel),
+            [SampleSource(cancel, pace=pace), SamplePostsSource(cancel, pace=pace)], provider,
             on_event=on_event, cancel=cancel,
         )  # fmt: skip
     if settings.scoring.provider == "fake":
@@ -480,8 +642,11 @@ def build_pipeline(
     use_linkedin = not for_rescore and li.enabled and bool(li.keywords) and bool(li.regions)
     use_indeed = not for_rescore and ind.enabled and bool(ind.queries) and bool(ind.countries) and bool(ind.job_types)
     boards = [] if for_rescore else [n for n in APIFY_BOARDS if getattr(settings, n).enabled and getattr(settings, n).queries]
+    posts_cfg = settings.linkedin_posts
+    post_languages = languages_for(settings.filters.languages)  # none when only other languages are kept
+    use_posts = not for_rescore and posts_cfg.enabled and bool(posts_cfg.queries) and bool(post_languages)
     free = [] if for_rescore else _free_sources_in_use(settings)
-    uses_apify = use_linkedin or use_indeed or bool(boards)
+    uses_apify = use_linkedin or use_indeed or bool(boards) or use_posts
     if uses_apify and not secrets.apify_token:
         raise ConfigError("Add your Apify token first.")
     provider = make_provider(settings.scoring, secrets)
@@ -494,7 +659,11 @@ def build_pipeline(
         raise ConfigError("The webhook is on but has no URL. Add one, or turn the webhook off.")
 
     check_closed_jobs = not for_rescore and settings.cleanup.enabled and settings.cleanup.closed
-    needs_http = uses_apify or bool(free) or notion_cfg.enabled or hook_cfg.enabled or check_closed_jobs
+    # Work emails for the source's leads: only in a run that searches the source (as the estimate counts it).
+    look_up_emails = use_posts and posts_cfg.max_email_lookups_per_run > 0 and bool(secrets.apify_token)
+    needs_http = (
+        uses_apify or bool(free) or notion_cfg.enabled or hook_cfg.enabled or check_closed_jobs or look_up_emails
+    )
     client = httpx.Client() if needs_http else None
     sources: list[Source] = []
     apify = ApifyClient(secrets.apify_token, client) if client is not None and secrets.apify_token else None
@@ -504,6 +673,8 @@ def build_pipeline(
         if use_indeed:
             sources.append(IndeedSource(ind, apify, cancel))
         sources += [_APIFY_BOARD_SOURCES[n](getattr(settings, n), apify, cancel) for n in boards]
+        if use_posts:
+            sources.append(LinkedInPostsSource(posts_cfg, post_languages, apify, cancel))
     if client is not None:
         sources += [make(client, cancel) for make in free]
     closed_check = closed_checker(apify, client, cancel) if client is not None and check_closed_jobs else None
@@ -512,6 +683,7 @@ def build_pipeline(
     return Pipeline(
         settings, secrets, db, profile_md, sources, provider,
         notion=notion, webhook=webhook, on_event=on_event, cancel=cancel, client=client, closed_check=closed_check,
+        apify=apify if look_up_emails else None,
     )  # fmt: skip
 
 

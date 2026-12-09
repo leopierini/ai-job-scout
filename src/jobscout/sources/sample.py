@@ -6,7 +6,7 @@ from collections.abc import Callable
 from datetime import date, timedelta
 from importlib.resources import files
 
-from jobscout.models import Job
+from jobscout.models import POST_SOURCE, Job
 from jobscout.settings import (
     Dealbreaker,
     FilterSettings,
@@ -16,7 +16,8 @@ from jobscout.settings import (
     Settings,
     UiSettings,
 )
-from jobscout.sources import AreaResult, SearchArea
+from jobscout.sources import AreaResult, SearchArea, SearchYield
+from jobscout.sources.linkedin_posts import LANGUAGES, parse_item, set_aside_reason
 
 _DATA = files("jobscout.data")
 SAMPLE_PROFILE: str = _DATA.joinpath("sample_profile.md").read_text(encoding="utf-8")
@@ -28,6 +29,10 @@ PACE_SECONDS = 1.2
 
 def _postings() -> list[dict]:
     return json.loads(_DATA.joinpath("sample_jobs.json").read_text(encoding="utf-8"))
+
+
+def _sample_posts() -> list[dict]:
+    return json.loads(_DATA.joinpath("sample_posts.json").read_text(encoding="utf-8"))
 
 
 ANSWER_FIELDS = ("score", "reason", "flags", "start_date")
@@ -50,6 +55,12 @@ def sample_answers(today: date | None = None) -> dict[str, dict]:
         for p in _postings()
         if all(k in p for k in ANSWER_FIELDS if k != "start_date") and ("start_date" in p or "start_in_days" in p)
     }
+
+
+def sample_post_answers() -> dict[str, dict]:
+    """What the offline reader answers for each sample post, keyed by the post's pk: who is hiring, the roles,
+    company, place, level, score and reason."""
+    return {f"{POST_SOURCE}:{p['id']}": dict(p["answer"]) for p in _sample_posts()}
 
 
 def sample_settings() -> Settings:
@@ -141,3 +152,62 @@ class SampleSource:
             recruiter_title=p.get("recruiter_title", ""),
             employment_type=p.get("employment_type", ""),
         )
+
+
+class SamplePostsSource:
+    """Returns the bundled fictional hiring posts through the real parsing path. No network, nothing billed."""
+
+    name = POST_SOURCE
+    LANGUAGE = "en"
+
+    def __init__(self, cancel: threading.Event, *, today: date | None = None, pace: float = 0.0) -> None:
+        self._cancel = cancel
+        self._today = today
+        self._pace = pace
+        self._posts = _sample_posts()
+
+    def areas(self) -> list[SearchArea]:
+        phrases = list(dict.fromkeys(p["phrase"] for p in self._posts))
+        label = f"LinkedIn posts, {LANGUAGES[self.LANGUAGE][0]}"
+        return [
+            SearchArea(f"{self.name}:{self.LANGUAGE}", label, self.name, len(phrases), {"phrases": phrases})
+        ]
+
+    def search_area(
+        self,
+        area: SearchArea,
+        window_seconds: int,
+        progress: Callable[[int, int, int], None],
+    ) -> AreaResult:
+        """One "search" per role phrase; the window is ignored (sample posts are always recent)."""
+        phrases = area.params["phrases"]
+        today = self._today or date.today()
+        jobs: list[Job] = []
+        set_aside: dict[str, int] = {}
+        searches: list[SearchYield] = []
+        complete = True
+        progress(0, len(phrases), 0)
+        for done, phrase in enumerate(phrases):
+            if self._pace:
+                self._cancel.wait(self._pace)  # a pause the Cancel button cuts short
+            if self._cancel.is_set():
+                complete = False
+                break
+            found, passed = 0, []
+            for p in self._posts:
+                if p["phrase"] != phrase:
+                    continue
+                found += 1
+                item = {**p["item"], "postedAt": (today - timedelta(days=p["days_ago"])).isoformat()}
+                if reason := set_aside_reason(item):
+                    set_aside[reason] = set_aside.get(reason, 0) + 1
+                    continue
+                job = parse_item(item, phrase, self.LANGUAGE)
+                if job is None:
+                    continue
+                job.recruiter_email = p.get("recruiter_email", "")  # a sample run never calls the email actor
+                jobs.append(job)
+                passed.append(job.pk)
+            searches.append(SearchYield(phrase, self.LANGUAGE, found, passed))
+            progress(done + 1, len(phrases), len(jobs))
+        return AreaResult(jobs=jobs, billed=0, complete=complete, set_aside=set_aside, searches=searches)

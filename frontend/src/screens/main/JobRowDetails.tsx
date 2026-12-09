@@ -3,7 +3,11 @@ import { ExternalLinkIcon } from "lucide-react"
 
 import type { JobOut } from "@/api/types"
 import { relativeDay } from "@/lib/format"
-import { fullDay, sourceLabel } from "@/lib/jobs"
+import { fullDay, isPost, sourceLabel } from "@/lib/jobs"
+
+/** A link in the text colour, underlined (the Contact link and the email). */
+const LINK =
+  "rounded-sm font-medium underline underline-offset-4 outline-none focus-visible:ring-3 focus-visible:ring-ring"
 
 function Item({ term, children }: { term: string; children: ReactNode }) {
   return (
@@ -23,7 +27,7 @@ export function JobRowDetails({ job, id, showReason }: { job: JobOut; id: string
         <Item term="Place">{job.location || "Not given"}</Item>
         <Item term="Deadline">{fullDay(job.deadline) || "Not given"}</Item>
         {job.recruiter && (
-          <Item term="Recruiter">
+          <Item term={isPost(job) ? "Posted by" : "Recruiter"}>
             {job.recruiter}
             {job.recruiter_title && <span className="text-muted-foreground">, {job.recruiter_title}</span>}
             {job.recruiter_url && (
@@ -33,13 +37,20 @@ export function JobRowDetails({ job, id, showReason }: { job: JobOut; id: string
                   href={job.recruiter_url}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="inline-flex items-center gap-1 rounded-sm font-medium underline underline-offset-4 outline-none focus-visible:ring-3 focus-visible:ring-ring"
+                  className={`inline-flex items-center gap-1 ${LINK}`}
                 >
                   Contact
                   <ExternalLinkIcon className="size-3.5" aria-hidden="true" />
                 </a>
               </>
             )}
+          </Item>
+        )}
+        {job.recruiter_email && (
+          <Item term="Email">
+            <a href={`mailto:${job.recruiter_email}`} className={LINK}>
+              {job.recruiter_email}
+            </a>
           </Item>
         )}
         {job.salary && <Item term="Salary">{job.salary}</Item>}

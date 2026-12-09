@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useId, useRef, useState, type ReactNode, type Ref } from "react"
-import { CircleAlertIcon } from "lucide-react"
+import { ChevronRightIcon, CircleAlertIcon } from "lucide-react"
 
 import type { AppState } from "@/api/types"
 import { ErrorNote } from "@/components/ErrorNote"
 import { describedBy, Field } from "@/components/Field"
 import { Button } from "@/components/ui/button"
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { Switch } from "@/components/ui/switch"
@@ -200,5 +201,37 @@ export function NumberField({ label, hint, value, onChange, error, min, max, ste
         className="num w-36 bg-card placeholder:font-sans"
       />
     </Field>
+  )
+}
+
+/** The Apify actor: rarely changed, so folded away (open by itself when it was refused). */
+export function ActorField({ value, onChange, error }: { value: string; onChange: (v: string) => void; error?: string }) {
+  const id = useId()
+  const [open, setOpen] = useState(false)
+  const shown = open || Boolean(error)
+  const hint = "Change it only if you use another actor that takes the same input."
+  return (
+    <Collapsible open={shown} onOpenChange={setOpen}>
+      <CollapsibleTrigger className="inline-flex items-center gap-1 rounded-sm text-13 font-medium text-muted-foreground outline-none hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring">
+        <ChevronRightIcon aria-hidden="true" className={cn("size-3.5 transition-transform", shown && "rotate-90")} />
+        Apify actor
+      </CollapsibleTrigger>
+      <CollapsibleContent>
+        <div className="mt-4">
+          <Field id={id} label="Actor" hint={hint} error={error}>
+            <Input
+              id={id}
+              value={value}
+              onChange={(e) => onChange(e.target.value)}
+              autoComplete="off"
+              spellCheck={false}
+              aria-invalid={error ? true : undefined}
+              aria-describedby={describedBy(id, hint, error)}
+              className="bg-card sm:max-w-sm"
+            />
+          </Field>
+        </div>
+      </CollapsibleContent>
+    </Collapsible>
   )
 }

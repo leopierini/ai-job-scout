@@ -1,0 +1,71 @@
+[
+  {
+    "id": "ACoAAExample0001",
+    "linkedinUrl": "https://example.com/in/mara-lindqvist",
+    "publicIdentifier": "mara-lindqvist",
+    "originalQuery": "https://example.com/in/mara-lindqvist",
+    "firstName": "Mara",
+    "lastName": "Lindqvist",
+    "headline": "Head of Product at Kestrel Payments",
+    "about": "Building payments tools. Ask Tomas (https://example.com/in/tomas-varga) or Ines (https://example.com/in/ines-moreau/) about our robotics partners.",
+    "moreProfiles": [
+      {"name": "Tomas Varga", "linkedinUrl": "https://example.com/in/tomas-varga", "publicIdentifier": "tomas-varga"},
+      {"name": "Oskar Lund", "linkedinUrl": "https://example.com/in/oskar-lund"}
+    ],
+    "receivedRecommendations": [
+      {"text": "Mara is a great lead.", "givenBy": "Ines Moreau", "linkedinUrl": "https://example.com/in/ines-moreau"}
+    ],
+    "companyWebsites": [{"url": "https://kestrel.example", "validEmailServer": true}],
+    "emails": [
+      {"email": "mara.lindqvist@gmail.com", "deliverable": true, "catchAllDomain": false, "validEmailServer": true, "free": true, "status": "valid", "qualityScore": 95},
+      {"email": "Mara@Kestrel.example ", "deliverable": true, "catchAllDomain": false, "validEmailServer": true, "free": false, "status": "valid", "qualityScore": 90}
+    ]
+  },
+  {
+    "id": "ACoAAExample0002",
+    "linkedinUrl": "https://example.com/in/tomas-varga",
+    "publicIdentifier": "tomas-varga",
+    "originalQuery": "https://example.com/in/tomas-varga",
+    "firstName": "Tomas",
+    "lastName": "Varga",
+    "headline": "Founder at Fernhill Robotics",
+    "emails": [
+      {"email": "tomas.varga@outlook.com", "deliverable": true, "catchAllDomain": false, "validEmailServer": true, "free": true, "status": "valid", "qualityScore": 85}
+    ]
+  },
+  {
+    "id": "ACoAAExample0003",
+    "linkedinUrl": "https://example.com/in/ines-moreau/?originalSubdomain=fr",
+    "publicIdentifier": "ines-moreau",
+    "originalQuery": "https://example.com/in/ines-moreau",
+    "firstName": "Ines",
+    "lastName": "Moreau",
+    "headline": "CTO at Larchwood Health",
+    "emails": [
+      {"email": "ines@larchwood.example", "deliverable": false, "catchAllDomain": false, "validEmailServer": true, "free": false, "status": "invalid", "qualityScore": 10}
+    ]
+  },
+  {
+    "id": "ACoAAExample0004",
+    "linkedinUrl": "https://example.com/in/sunniva-dahl",
+    "publicIdentifier": "sunniva-dahl",
+    "originalQuery": "https://example.com/in/sunniva-dahl",
+    "firstName": "Sunniva",
+    "lastName": "Dahl",
+    "headline": "Engineering Manager at Pinecrest Labs",
+    "emails": []
+  },
+  {
+    "id": "ACoAAExample0005",
+    "linkedinUrl": "https://example.com/in/oskar-lund",
+    "publicIdentifier": "oskar-lund",
+    "originalQuery": "https://example.com/in/oskar-lund",
+    "firstName": "Oskar",
+    "lastName": "Lund",
+    "headline": "Head of Growth at Birchway",
+    "emails": [
+      {"email": "o.lund@birchway.example", "deliverable": true, "catchAllDomain": true, "validEmailServer": true, "free": false, "status": "risky", "qualityScore": 99},
+      {"email": "oskar@birchway.example", "deliverable": true, "catchAllDomain": false, "validEmailServer": true, "free": false, "status": "valid", "qualityScore": 80}
+    ]
+  }
+]

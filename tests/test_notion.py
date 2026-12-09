@@ -45,7 +45,8 @@ def test_create_database_schema_has_status_options(respx_mock):
         assert "date" in props[name]
     for name in ["Job URL", "Recruiter Contact"]:
         assert "url" in props[name]
-    assert len(props) == 17
+    assert props["Recruiter Email"] == {"email": {}}
+    assert len(props) == 18
 
 
 def test_create_database_custom_title(respx_mock):
@@ -67,6 +68,7 @@ def test_create_page_maps_every_property(respx_mock):
         recruiter="Ada Example",
         recruiter_title="Talent partner",
         recruiter_url="https://example.com/in/ada",
+        recruiter_email="ada@fjord.example",
         status=Status.INTERESTED,
         reason="r" * 2500,
     )
@@ -92,6 +94,17 @@ def test_create_page_maps_every_property(respx_mock):
     assert p["Deadline"] == {"date": {"start": "2026-12-01"}}
     assert p["Job URL"] == {"url": row.url}
     assert p["Recruiter Contact"] == {"url": "https://example.com/in/ada"}
+    assert p["Recruiter Email"] == {"email": "ada@fjord.example"}
+
+
+def test_create_page_leaves_email_out_when_none_or_switched_off(respx_mock):
+    route = respx_mock.post(f"{API}/pages").respond(200, json={"id": "p"})
+    client = make_client()
+    client.create_page(DB_ID, make_row())
+    assert "Recruiter Email" not in body(route.calls[0])["properties"]
+    client.include_email = False
+    client.create_page(DB_ID, make_row(recruiter_email="ada@fjord.example"))
+    assert "Recruiter Email" not in body(route.calls[1])["properties"]
 
 
 def test_create_page_skips_non_iso_dates(respx_mock):
@@ -145,6 +158,9 @@ def test_update_page_sends_score_fields_and_status(respx_mock):
     assert make_client().update_page(PAGE_ID, row) is None
     assert body(route.calls[0]) == {
         "properties": {
+            "Title": {"title": [{"text": {"content": row.title}}]},
+            "Company": {"rich_text": [{"text": {"content": "Fjord Labs"}}]},
+            "Location": {"rich_text": [{"text": {"content": "Oslo, Norway"}}]},
             "Fit Score": {"number": 91},
             "Reason": {"rich_text": [{"text": {"content": "Strong fit."}}]},
             "Flags": {"multi_select": [{"name": "Asks for SQL"}]},
@@ -153,6 +169,29 @@ def test_update_page_sends_score_fields_and_status(respx_mock):
             "Deadline": {"date": {"start": "2026-12-01"}},
         }
     }
+
+
+def test_update_page_sends_the_email_when_there_is_one(respx_mock):
+    route = respx_mock.patch(f"{API}/pages/{PAGE_ID}").respond(200, json={})
+    client = make_client()
+    client.update_page(PAGE_ID, make_row(recruiter_email="ada@fjord.example"))
+    assert body(route.calls[0])["properties"]["Recruiter Email"] == {"email": "ada@fjord.example"}
+    client.include_email = False
+    client.update_page(PAGE_ID, make_row(recruiter_email="ada@fjord.example"))
+    assert "Recruiter Email" not in body(route.calls[1])["properties"]
+
+
+def test_ensure_email_property_adds_it_to_the_database(respx_mock):
+    route = respx_mock.patch(f"{API}/databases/{DB_ID}").respond(200, json={})
+    assert make_client().ensure_email_property(DB_ID) is None
+    assert body(route.calls[0]) == {"properties": {"Recruiter Email": {"email": {}}}}
+    assert route.calls[0].request.headers["Notion-Version"]
+
+
+def test_ensure_email_property_failure_is_a_notion_error(respx_mock):
+    respx_mock.patch(f"{API}/databases/{DB_ID}").respond(400, json={})
+    with pytest.raises(NotionError):
+        make_client().ensure_email_property(DB_ID)
 
 
 def test_update_page_clears_values_that_are_gone(respx_mock):

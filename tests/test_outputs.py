@@ -22,6 +22,7 @@ def test_export_csv_columns_order_and_bom(tmp_path):
         recruiter="Ada Example",
         recruiter_title="Talent partner",
         recruiter_url="https://example.com/in/ada",
+        recruiter_email="ada@fjord.example",
         title='Analyst, "Junior"',
     )
     assert export_csv([row], path) == 1
@@ -39,6 +40,8 @@ def test_export_csv_columns_order_and_bom(tmp_path):
     assert record["Starts"] == "2027-05-01" and record["Deadline"] == "2026-12-01"
     assert record["Recruiter"] == "Ada Example" and record["Recruiter contact"] == "https://example.com/in/ada"
     assert record["Job URL"] == row.url and record["Job ID"] == row.pk
+    assert record["Recruiter email"] == "ada@fjord.example"
+    assert rows[0].index("Recruiter email") == rows[0].index("Recruiter contact") + 1
     assert not list(tmp_path.glob("*.tmp"))
 
 
@@ -68,8 +71,11 @@ def test_job_payload_uses_status_label():
     assert set(payload) == {
         "id", "source", "job_id", "title", "company", "location", "salary", "url", "score", "reason", "flags",
         "status", "start_date", "deadline", "posted", "recruiter", "recruiter_title", "recruiter_url",
-        "keyword",
+        "recruiter_email", "keyword",
     }
+    assert list(payload)[-3:] == ["recruiter_url", "recruiter_email", "keyword"]
+    assert payload["recruiter_email"] == ""
+    assert job_payload(make_row(recruiter_email="ada@fjord.example"))["recruiter_email"] == "ada@fjord.example"
 
 
 def test_webhook_posts_payload(respx_mock):
@@ -130,6 +136,7 @@ def test_export_csv_prefixes_formula_cells(tmp_path):
         location="-1+1",
         reason="@SUM(A1)",
         recruiter="Ada Example",
+        recruiter_email="=cmd@evil.example",
         score=80,
     )
     export_csv([row], path)
@@ -140,6 +147,7 @@ def test_export_csv_prefixes_formula_cells(tmp_path):
     assert record["Location"] == "'-1+1"
     assert record["Reason"] == "'@SUM(A1)"
     assert record["Recruiter"] == "Ada Example"
+    assert record["Recruiter email"] == "'=cmd@evil.example"
     assert record["Fit score"] == "80"
 
 

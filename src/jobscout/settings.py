@@ -223,6 +223,21 @@ class AtsIndexSettings(ApifyBoardSettings):
     price_per_result: float = Field(default=0.005, ge=0)
 
 
+class LinkedInPostsSettings(_Model):
+    """LinkedIn posts by people hiring for their own team, searched through an Apify actor.
+
+    Each search is run once. `max_email_lookups_per_run` caps the paid work-email lookups (0 turns them off).
+    Price (Apify pricing, checked 2026-12-09): $0.0007 a post.
+    """
+
+    enabled: bool = False
+    actor: str = "cornersight~linkedin-post-search"
+    queries: list[str] = []
+    max_posts_per_search: int = Field(default=25, ge=1, le=100)
+    price_per_result: float = Field(default=0.0007, ge=0)
+    max_email_lookups_per_run: int = Field(default=10, ge=0, le=50)
+
+
 class WindowSettings(_Model):
     default_days: int = Field(default=15, ge=1, le=365)
     overlap_minutes: int = Field(default=60, ge=0, le=1440)
@@ -316,6 +331,7 @@ class Settings(_Model):
     wellfound: WellfoundSettings = WellfoundSettings()
     yc: YcSettings = YcSettings()
     atsindex: AtsIndexSettings = AtsIndexSettings()
+    linkedin_posts: LinkedInPostsSettings = LinkedInPostsSettings()
     # Where the startup sources search, as keys of data/startup_places.json ("it", "europe", "remote").
     # A source whose own places are empty uses these, in its own format (jobscout.startup_places).
     startup_places: list[str] = []

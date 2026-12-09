@@ -1,20 +1,16 @@
-import { useEffect, useId, useState } from "react"
-import { ChevronRightIcon } from "lucide-react"
+import { useEffect, useState } from "react"
 import { toast } from "sonner"
 
 import { api } from "@/api/client"
 import type { ApifyBoardName, ApifyBoardSettings, Settings, StartupPlace, VcBoardPreset } from "@/api/types"
 import { ChipsInput } from "@/components/ChipsInput"
 import { EstimateNote } from "@/components/EstimateNote"
-import { describedBy, Field } from "@/components/Field"
 import { MultiSelect } from "@/components/MultiSelect"
 import { Section } from "@/components/Section"
-import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible"
-import { Input } from "@/components/ui/input"
 import { useLiveEstimate } from "@/lib/estimate"
 import { fieldError, mergePaths } from "@/lib/form"
-import { cn } from "@/lib/utils"
-import { Loaded, NumberField, SaveBar, SwitchRow, TabBody, useTabForm, type TabProps } from "./shared"
+import { LinkedInPostsSection } from "./LinkedInPostsSection"
+import { ActorField, Loaded, NumberField, SaveBar, SwitchRow, TabBody, useTabForm, type TabProps } from "./shared"
 
 const STARTUP_PATHS = [
   "startup_queries",
@@ -30,6 +26,7 @@ const STARTUP_PATHS = [
   "wellfound",
   "yc",
   "atsindex",
+  "linkedin_posts",
 ] as const
 
 const loadSettings = () => api.get<Settings>("/api/settings")
@@ -463,6 +460,13 @@ function StartupsForm({ loaded, readOnly, onDirtyChange }: TabProps & { loaded: 
           />
         ))}
 
+        <LinkedInPostsSection
+          value={s.linkedin_posts}
+          languages={s.filters.languages}
+          onChange={(field, v) => set(`linkedin_posts.${field}`, v)}
+          err={(field) => err(`linkedin_posts.${field}`)}
+        />
+
         <Section title="Cost">
           <div role="status">
             <EstimateNote
@@ -551,37 +555,5 @@ function ApifyBoardSection({
         </>
       )}
     </Section>
-  )
-}
-
-/** The Apify actor: rarely changed, so folded away (open by itself when it was refused). */
-function ActorField({ value, onChange, error }: { value: string; onChange: (v: string) => void; error?: string }) {
-  const id = useId()
-  const [open, setOpen] = useState(false)
-  const shown = open || Boolean(error)
-  const hint = "Change it only if you use another actor that takes the same input."
-  return (
-    <Collapsible open={shown} onOpenChange={setOpen}>
-      <CollapsibleTrigger className="inline-flex items-center gap-1 rounded-sm text-13 font-medium text-muted-foreground outline-none hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring">
-        <ChevronRightIcon aria-hidden="true" className={cn("size-3.5 transition-transform", shown && "rotate-90")} />
-        Apify actor
-      </CollapsibleTrigger>
-      <CollapsibleContent>
-        <div className="mt-4">
-          <Field id={id} label="Actor" hint={hint} error={error}>
-            <Input
-              id={id}
-              value={value}
-              onChange={(e) => onChange(e.target.value)}
-              autoComplete="off"
-              spellCheck={false}
-              aria-invalid={error ? true : undefined}
-              aria-describedby={describedBy(id, hint, error)}
-              className="bg-card sm:max-w-sm"
-            />
-          </Field>
-        </div>
-      </CollapsibleContent>
-    </Collapsible>
   )
 }

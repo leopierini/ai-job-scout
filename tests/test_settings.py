@@ -8,6 +8,7 @@ from jobscout.paths import app_dir, secrets_path, settings_path
 from jobscout.settings import (
     CleanupSettings,
     IndeedSettings,
+    LinkedInPostsSettings,
     LinkedInSettings,
     ScoringSettings,
     Secrets,
@@ -167,3 +168,18 @@ def test_filter_languages_must_be_known_codes():
     assert FilterSettings().excluded_title_words == [] and FilterSettings().languages == []
     with pytest.raises(ValidationError):
         FilterSettings(languages=["xx"])
+
+
+def test_linkedin_posts_defaults():
+    p = Settings().linkedin_posts
+    assert isinstance(p, LinkedInPostsSettings)
+    assert p.enabled is False and p.queries == []
+    assert p.actor == "cornersight~linkedin-post-search"
+    assert p.max_posts_per_search == 25
+    assert p.price_per_result == 0.0007
+    assert p.max_email_lookups_per_run == 10
+    with pytest.raises(ValidationError):
+        LinkedInPostsSettings(max_posts_per_search=101)
+    with pytest.raises(ValidationError):
+        LinkedInPostsSettings(max_email_lookups_per_run=51)
+    assert LinkedInPostsSettings(max_email_lookups_per_run=0).max_email_lookups_per_run == 0
