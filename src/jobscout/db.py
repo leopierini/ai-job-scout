@@ -4,7 +4,7 @@ import json
 import sqlite3
 import threading
 from contextlib import contextmanager
-from dataclasses import asdict
+from dataclasses import asdict, fields
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Iterator, Literal
@@ -111,6 +111,13 @@ _JOB_COLUMNS = (
     "keyword", "area", "recruiter", "recruiter_title", "recruiter_url", "employment_type", "salary",
     "recruiter_email",
 )  # fmt: skip
+
+
+_SUMMARY_COLUMNS = ", ".join(
+    "'' AS description" if f.name == "description" else f.name for f in fields(JobRow)
+)
+_RESCORE = "FROM jobs WHERE state IN (?, ?) AND archived_reason IS NULL AND status = ? ORDER BY pk"
+_RESCORE_PARAMS = (JobState.KEPT.value, JobState.BELOW_THRESHOLD.value, Status.TO_REVIEW.value)
 
 
 def _now() -> str:
@@ -238,11 +245,55 @@ class Database:
     def find_by_dedup_key(self, key: str) -> list[str]:
         return [r["pk"] for r in self._query("SELECT pk FROM jobs WHERE dedup_key = ? ORDER BY pk", (key,))]
 
-    def _update_job(self, pk: str, sql: str, params: tuple) -> None:
-        """Run an UPDATE on one job (`sql` ends with `WHERE pk = ?`); KeyError if there is no such job."""
+    def scored_matches(self) -> set[str]:
+        """Only keys needed for this pass. Don't load descriptions or issue a query per posting."""
+        rows = self._query(
+            "SELECT s.dedup_key FROM (SELECT DISTINCT dedup_key FROM jobs WHERE state = ?) s"
+            " WHERE trim(s.dedup_key, '|') != '' AND EXISTS"
+            " (SELECT 1 FROM jobs j WHERE j.dedup_key = s.dedup_key AND j.state IN (?, ?))",
+            (JobState.SCRAPED.value, JobState.KEPT.value, JobState.BELOW_THRESHOLD.value),
+        )
+        return {r["dedup_key"] for r in rows}
+
+    def drop_kept_duplicates(self) -> int:
+        """Prefer acted-on and delivered jobs, otherwise the oldest. Decide and update together."""
         with self._tx() as c:
-            if c.execute(sql, (*params, pk)).rowcount == 0:
-                raise KeyError(pk)
+            rows = c.execute(
+                "SELECT pk, dedup_key, status FROM jobs WHERE state = ? AND dedup_key IN"
+                " (SELECT dedup_key FROM jobs WHERE state = ? AND trim(dedup_key, '|') != ''"
+                " GROUP BY dedup_key HAVING COUNT(*) > 1) ORDER BY first_seen_at, rowid",
+                (JobState.KEPT.value, JobState.KEPT.value),
+            ).fetchall()
+            if not rows:
+                return 0
+            delivered = self._delivered_pks(c)
+            first: dict[str, str] = {}
+            protected = set()
+            for row in rows:
+                key, pk = row["dedup_key"], row["pk"]
+                first.setdefault(key, pk)
+                if row["status"] != Status.TO_REVIEW or pk in delivered:
+                    protected.add(pk)
+                    first[key] = pk
+            keep = protected.union(first.values())
+            changes = [(JobState.DUPLICATE.value, row["pk"]) for row in rows if row["pk"] not in keep]
+            return c.executemany("UPDATE jobs SET state = ? WHERE pk = ?", changes).rowcount
+
+    def mark_filtered(self, changes: list[tuple[JobState, str]]) -> None:
+        if changes:
+            with self._tx() as c:
+                c.executemany("UPDATE jobs SET state = ? WHERE pk = ? AND state = 'scraped'", changes)
+
+    def _update_job(self, pk: str, sql: str, params: tuple, *, reviewing: bool = False) -> bool:
+        """KeyError for a missing job. Ignore late AI replies after a status change or archive."""
+        if reviewing:
+            sql += " AND status = 'to_review' AND archived_reason IS NULL"
+        with self._tx() as c:
+            if c.execute(sql, (*params, pk)).rowcount:
+                return True
+            if reviewing and c.execute("SELECT 1 FROM jobs WHERE pk = ?", (pk,)).fetchone():
+                return False
+            raise KeyError(pk)
 
     def apply_threshold(self, min_score: int) -> int:
         """Re-label stored scores against `min_score` (no AI): below ones at or above it become kept;
@@ -261,20 +312,21 @@ class Database:
     def set_state(self, pk: str, state: JobState) -> None:
         self._update_job(pk, "UPDATE jobs SET state = ? WHERE pk = ?", (state.value,))
 
-    def save_score(self, r: ScoreResult, min_score: int) -> None:
+    def save_score(self, r: ScoreResult, min_score: int) -> bool:
         state = JobState.KEPT if r.score >= min_score else JobState.BELOW_THRESHOLD
-        self._update_job(
+        return self._update_job(
             r.pk,
             "UPDATE jobs SET score = ?, reason = ?, flags = ?, start_date = ?, deadline = ?, state = ? WHERE pk = ?",
             (r.score, r.reason, json.dumps(r.flags), r.start_date, r.deadline, state.value),
+            reviewing=True,
         )
 
-    def save_post_reading(self, r: PostReading, title: str, min_score: int, dedup_key: str) -> None:
+    def save_post_reading(self, r: PostReading, title: str, min_score: int, dedup_key: str) -> bool:
         """Store what the AI read from a LinkedIn post: the post becomes a lead (kept or below the
         threshold, as `save_score` decides) with the roles as its title and the seniority as its type."""
         state = JobState.KEPT if r.score >= min_score else JobState.BELOW_THRESHOLD
         employment_type = "" if r.seniority == "unknown" else r.seniority.capitalize()
-        self._update_job(
+        return self._update_job(
             r.pk,
             "UPDATE jobs SET title = ?, company = ?, location = ?, employment_type = ?, score = ?, reason = ?,"
             " flags = ?, start_date = ?, deadline = ?, dedup_key = ?, state = ? WHERE pk = ?",
@@ -282,11 +334,14 @@ class Database:
                 title, r.company, r.location, employment_type, r.score, r.reason,
                 json.dumps(r.flags), r.start_date, r.deadline, dedup_key, state.value,
             ),
+            reviewing=True,
         )  # fmt: skip
 
-    def set_aside(self, pk: str, reason: str) -> None:
+    def set_aside(self, pk: str, reason: str) -> bool:
         """Set a post aside (excluded) with the reason, without scoring it."""
-        self._update_job(pk, "UPDATE jobs SET state = ?, reason = ? WHERE pk = ?", (JobState.EXCLUDED.value, reason))
+        return self._update_job(
+            pk, "UPDATE jobs SET state = ?, reason = ? WHERE pk = ?", (JobState.EXCLUDED.value, reason), reviewing=True
+        )
 
     def email_candidates(self, limit: int) -> list[JobRow]:
         """Kept, live post leads with a profile link and no email lookup yet, best score first.
@@ -372,7 +427,7 @@ class Database:
                 counts["below"] += r["n"]
         return counts
 
-    def jobs_view(self, view: str) -> list[JobRow]:
+    def jobs_view(self, view: str, *, summary: bool = False) -> list[JobRow]:
         """The jobs of one view: a Status value, "archived" or "below" (ValueError for any other)."""
         if view == "archived":
             where, params = "archived_reason IS NOT NULL", ()
@@ -382,16 +437,26 @@ class Database:
             where, params = "archived_reason IS NULL AND state = ? AND status = ?", (JobState.KEPT.value, view)
         else:
             raise ValueError(f"Unknown view: {view}")
-        rows = self._query(f"SELECT * FROM jobs WHERE {where} ORDER BY score DESC, first_seen_at DESC, pk", params)
+        # The list API never sends descriptions. Avoid materialising them for large lists.
+        columns = _SUMMARY_COLUMNS if summary else "*"
+        rows = self._query(f"SELECT {columns} FROM jobs WHERE {where} ORDER BY score DESC, first_seen_at DESC, pk", params)
         return [_job_row(r) for r in rows]
 
     def rescore_candidates(self) -> list[str]:
         """Scored jobs still To review (kept or below the threshold), not archived; acted-on jobs never are."""
-        rows = self._query(
-            "SELECT pk FROM jobs WHERE state IN (?, ?) AND archived_reason IS NULL AND status = ? ORDER BY pk",
-            (JobState.KEPT.value, JobState.BELOW_THRESHOLD.value, Status.TO_REVIEW.value),
-        )
-        return [r["pk"] for r in rows]
+        return [r["pk"] for r in self._query(f"SELECT pk {_RESCORE}", _RESCORE_PARAMS)]
+
+    def rescore_rows(self) -> list[JobRow]:
+        """Read the same candidates and their content in a single snapshot."""
+        return [_job_row(r) for r in self._query(f"SELECT * {_RESCORE}", _RESCORE_PARAMS)]
+
+    def count_linkedin_checks(self) -> int:
+        """Count the LinkedIn subset of cleanup.closed_candidates without loading every job."""
+        return self._query(
+            "SELECT COUNT(*) AS n FROM jobs WHERE source = 'linkedin' AND state = ?"
+            " AND status IN (?, ?) AND archived_reason IS NULL AND restored = 0",
+            (JobState.KEPT.value, Status.TO_REVIEW.value, Status.INTERESTED.value),
+        )[0]["n"]
 
     # --- deliveries -------------------------------------------------------
 
@@ -437,7 +502,12 @@ class Database:
 
     def delivered_pks(self) -> set[str]:
         """Jobs some output already has (delivered, or with a page there)."""
-        rows = self._query("SELECT DISTINCT pk FROM deliveries WHERE state = 'delivered' OR external_id IS NOT NULL")
+        with self._lock:
+            return self._delivered_pks(self._conn)
+
+    @staticmethod
+    def _delivered_pks(c: sqlite3.Connection) -> set[str]:
+        rows = c.execute("SELECT DISTINCT pk FROM deliveries WHERE state = 'delivered' OR external_id IS NOT NULL")
         return {r["pk"] for r in rows}
 
     def deliveries(self, output: str) -> list[dict]:
@@ -477,6 +547,9 @@ class Database:
         """The id of a run that is running and alive (heartbeat or start under 20 minutes old), else None."""
         with self._lock:
             return _alive_run_id(self._conn, now)
+
+    def last_finished_run_id(self) -> int | None:
+        return self._query("SELECT MAX(id) AS id FROM runs WHERE finished_at IS NOT NULL")[0]["id"]
 
     def get_run(self, run_id: int) -> dict | None:
         rows = self._query("SELECT * FROM runs WHERE id = ?", (run_id,))

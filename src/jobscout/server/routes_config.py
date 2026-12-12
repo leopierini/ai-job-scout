@@ -113,10 +113,10 @@ def get_keys(request: Request) -> dict:
 @router.put("/keys")
 def put_keys(body: KeysUpdate, request: Request) -> dict:
     ws = _workspace(request)
-    secrets = ws.secrets()
+    values = {}
     for name in body.model_fields_set:
         value = getattr(body, name)
         value = value.strip() if value else None
-        setattr(secrets, name, value or None)
-    ws.save_secrets(secrets)
+        values[name] = value or None
+    ws.update_secrets(values)
     return _keys(ws)

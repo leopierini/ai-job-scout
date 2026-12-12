@@ -2,16 +2,15 @@
 
 import os
 from dataclasses import dataclass
-from pathlib import Path
 
 import httpx
 
 from jobscout.costs import apify_credit
-from jobscout.errors import WebhookError
+from jobscout.errors import ConfigError, WebhookError
 from jobscout.models import JobRow, JobState, Status
 from jobscout.outputs.notion import NotionClient, parse_page_id
 from jobscout.outputs.webhook import WebhookOutput
-from jobscout.paths import app_dir
+from jobscout.outputs.csv_out import csv_path
 
 APIFY_ME_URL = "https://api.apify.com/v2/users/me"
 APIFY_REJECTED = "Apify rejected the token. Copy it again from Apify → Settings → API & Integrations."
@@ -66,7 +65,10 @@ def test_webhook(url: str, client: httpx.Client) -> ConnectionResult:
 
 def test_csv_path(path: str) -> ConnectionResult:
     """Check that the file's folder exists and can be written to. Writes nothing. Empty means the default file."""
-    target = Path(path.strip()).expanduser() if path.strip() else app_dir() / "jobs.csv"
+    try:
+        target = csv_path(path)
+    except ConfigError as exc:
+        return ConnectionResult(False, str(exc))
     if target.is_dir():
         return ConnectionResult(False, "That path is a folder. Add a file name, for example jobs.csv.")
     folder = target.parent

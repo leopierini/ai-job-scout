@@ -513,3 +513,23 @@ def test_usable_from_another_thread(db):
     t.start()
     t.join()
     assert errors == [] and db.get(j.pk) is not None
+
+
+def test_late_post_reading_never_replaces_an_acted_on_lead(db):
+    pk = _lead(db, "late", score=90)
+    db.set_status(pk, Status.INTERESTED)
+    before = db.get(pk)
+    assert not db.save_post_reading(_reading(pk, score=5), "New role", 70, "other")
+    assert db.get(pk) == before
+
+
+def test_duplicate_pass_preserves_every_protected_row_and_first_unprotected_match(db):
+    jobs = [make_job(job_id=str(i)) for i in range(7)]
+    db.insert_scraped(jobs, {job.pk: key for job, key in zip(jobs, ["a", "a", "a", "b", "b", "||", "||"])})
+    for job in jobs:
+        db.set_state(job.pk, JobState.KEPT)
+    db.set_status(jobs[1].pk, Status.APPLIED)
+    db.mark_delivery(jobs[2].pk, "webhook", "delivered")
+    assert db.drop_kept_duplicates() == 2
+    assert {row.job_id for row in db.jobs_in_state(JobState.DUPLICATE)} == {"0", "4"}
+    assert db.drop_kept_duplicates() == 0

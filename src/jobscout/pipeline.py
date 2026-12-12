@@ -16,7 +16,7 @@ from jobscout._steps import STEPS, UNEXPECTED, StepResult, StepRunner, ignore  #
 from jobscout._text import plural
 from jobscout.cleanup import ClosedChecker, archive_closed, closed_candidates, run_cleanup
 from jobscout.closed import ClosedCheck, Progress, check_closed
-from jobscout.costs import APIFY_BOARDS, PAID_SOURCES, billed_cost, closed_check_cost
+from jobscout.costs import APIFY_BOARDS, PAID_SOURCES, START_FEES_USD, billed_cost, closed_check_cost
 from jobscout.db import Database
 from jobscout.errors import ApifyError, ConfigError, NotionError
 from jobscout.models import HIRERS, POST_SOURCE, JobRow, JobState, PostReading, RunSummary, ScoreResult, StepEvent
@@ -119,6 +119,7 @@ class Pipeline(StepRunner):
         self._client = client  # owned: closed by close()
         self._closed_check = closed_check  # None: jobs that stopped taking applications are not looked for
         self._checked: set[str] | None = None  # pks checked for closing this run; None: not checked at cleanup
+        self._start_fees = 0.0
         self._closed_cost = 0.0
         self._apify = apify  # None: no work email is looked up (a sample run, a re-score, or the lookup is off)
         self._email_cost = 0.0
@@ -170,6 +171,7 @@ class Pipeline(StepRunner):
         self._billed = {}
         self._closed = set()
         self._checked = None
+        self._start_fees = 0.0
         self._closed_cost = 0.0
         self._email_cost = 0.0
         self._notion_blocked = False
@@ -188,7 +190,7 @@ class Pipeline(StepRunner):
                 run_id=self._run_id,
                 status=status,
                 counts=dict(self._counts),
-                cost_usd=billed_cost(self._billed, self._settings) + self._closed_cost + self._email_cost,
+                cost_usd=billed_cost(self._billed, self._settings) + self._start_fees + self._closed_cost + self._email_cost,
                 error=error,
             )
             self._db.finish_run(self._run_id, summary)
@@ -294,6 +296,9 @@ class Pipeline(StepRunner):
                     result.jobs, {j.pk: dedup_key(j.title, j.company, j.location) for j in result.jobs}
                 )
             )
+            # Board sources report one completed search for each actor reply, including empty
+            # datasets. A refused or cancelled query never reaches that progress update.
+            self._start_fees += START_FEES_USD.get(source.name, 0.0) * area_done
             searches_done += area_done
             postings += len(result.jobs)
             self._counts["searched"] += len(result.jobs)
@@ -388,7 +393,7 @@ class Pipeline(StepRunner):
             else:
                 notes += [f"{plural(changes, 'status change')} from Notion"] if changes else []
         self._apply_threshold()
-        rows = [row for pk in self._db.rescore_candidates() if (row := self._db.get(pk)) is not None]
+        rows = self._db.rescore_rows()
         not_archived = 0
 
         def requeue(results: list[ScoreResult], dropped: list[str]) -> None:
@@ -403,7 +408,8 @@ class Pipeline(StepRunner):
 
         scored, _failed, errors = self._score_rows(rows, self._provider, requeue)
         self._check_cancel(f"{scored} of {len(rows)} scored")
-        unchanged = len(rows) - scored
+        # A late reply to a job already moved by the user was answered but deliberately ignored.
+        unchanged = len(rows) - self._counts["scored"] - self._counts["posts_not_own_team"] - self._counts["excluded"]
         result = self._score_result(scored, errors, len(rows), f"{plural(unchanged, 'job')} kept {'its' if unchanged == 1 else 'their'} previous score" if unchanged else None)
         if not_archived:
             notes.append(f"{plural(not_archived, 'Notion page')} not archived")
@@ -429,12 +435,12 @@ class Pipeline(StepRunner):
 
         def save(results: list[ScoreResult]) -> None:
             # Each batch is saved as soon as it is paid for: a crash later in the step loses nothing.
-            for r in results:
-                self._db.save_score(r, cfg.min_score)
+            saved = [r for r in results if self._db.save_score(r, cfg.min_score)]
+            for r in saved:
                 self._counts["kept" if r.score >= cfg.min_score else "below"] += 1
-            self._counts["scored"] += len(results)
+            self._counts["scored"] += len(saved)
             if after_save is not None:
-                after_save(results, [])
+                after_save(saved, [])
 
         provider = _Heartbeat(provider, self._beat)
         today = self._now().date()
@@ -462,19 +468,22 @@ class Pipeline(StepRunner):
         dropped: list[str] = []
         for r in readings:
             if r.hirer != "own_team":
-                self._db.set_aside(r.pk, r.reason or posts.NOT_FROM_TEAM)
+                if not self._db.set_aside(r.pk, r.reason or posts.NOT_FROM_TEAM):
+                    continue
                 self._not_own_team[r.hirer] = self._not_own_team.get(r.hirer, 0) + 1
                 self._counts["posts_not_own_team"] += 1
                 dropped.append(r.pk)
                 continue
             self._posts_scored += 1
-            title = post_title(r.roles)
-            key = posts.post_dedup_key(rows[r.pk].recruiter_url, title)
-            self._db.save_post_reading(r, title, cfg.min_score, key)
-            if places.match(r.location):  # read from the post just now: a lead there never reaches an output
-                self._db.set_aside(r.pk, posts.EXCLUDED_PLACE)
+            if places.match(r.location):
+                if not self._db.set_aside(r.pk, posts.EXCLUDED_PLACE):
+                    continue
                 self._counts["excluded"] += 1
                 dropped.append(r.pk)
+                continue
+            title = post_title(r.roles)
+            key = posts.post_dedup_key(rows[r.pk].recruiter_url, title)
+            if not self._db.save_post_reading(r, title, cfg.min_score, key):
                 continue
             self._counts["kept" if r.score >= cfg.min_score else "below"] += 1
             self._counts["scored"] += 1
@@ -513,7 +522,7 @@ class Pipeline(StepRunner):
 
     def _save(self, look_up_emails: bool = False) -> StepResult:
         """`look_up_emails`: a run (never a re-score) looks up the leads' work emails before anything is sent."""
-        self._counts["duplicates"] += dedup.drop_kept_duplicates(self._db)
+        self._counts["duplicates"] += self._db.drop_kept_duplicates()
         closed: list[tuple[str, str]] = []
         note = ""
         if self._checked is not None and not self._notion_blocked:  # checked at cleanup: now the jobs kept since

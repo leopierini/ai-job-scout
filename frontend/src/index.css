@@ -106,9 +106,15 @@
   }
 }
 
-/* The right edge fades out: more of the strip is hidden there. */
+/* Fade the edges that have more tabs off screen. */
+@utility fade-left {
+  --fade-start: 32px;
+  mask-image: linear-gradient(to right, transparent, #000 32px, #000 calc(100% - var(--fade-end, 0px)), transparent);
+}
+
 @utility fade-right {
-  mask-image: linear-gradient(to right, #000 calc(100% - 32px), transparent);
+  --fade-end: 32px;
+  mask-image: linear-gradient(to right, transparent, #000 var(--fade-start, 0px), #000 calc(100% - 32px), transparent);
 }
 
 @layer base {

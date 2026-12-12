@@ -17,7 +17,8 @@ from jobscout.pipeline import build_pipeline
 from jobscout.server import runner
 from jobscout.server.app import create_app
 from jobscout.server.routes_runs import CreditCache
-from jobscout.settings import Secrets, save_profile, save_secrets
+from jobscout.settings import Secrets, Settings, save_profile, save_secrets
+from jobscout.scoring.prompt import build_post_prompt, build_prompt
 from jobscout.sources import AreaResult
 
 BASE = "http://127.0.0.1:8765"
@@ -410,8 +411,12 @@ def test_rescore_preview_counts_candidates(client, db):
     for i in range(2):
         store(db, job_id=str(i), description="d" * 40)
     store(db, job_id="9", description="d" * 40, status=Status.APPLIED)  # acted on: not a candidate
-    # 2 candidates x 40 chars + 1 batch (batch_size 10) x 100 chars profile = 180 chars -> 45 tokens
-    assert client.get("/api/rescore/preview").json() == {"count": 2, "approx_tokens": 45}
+    post = store(db, source="linkedin_posts", job_id="10", description="p" * 8000)
+    cfg = Settings().scoring
+    jobs = [db.get(f"linkedin:{i}") for i in range(2)]
+    chars = len(build_prompt("x" * 100, cfg, jobs, date.today()))
+    chars += len(build_post_prompt("x" * 100, cfg, [db.get(post)], date.today()))
+    assert client.get("/api/rescore/preview").json() == {"count": 3, "approx_tokens": (chars + 3) // 4}
 
 
 def test_rescore_preview_with_nothing(client):
@@ -443,3 +448,32 @@ def test_reset_needs_exact_confirm(client, db):
 def test_reset_is_409_while_a_run_is_active(client, db):
     db.start_run("cli", datetime.now())
     assert client.post("/api/reset", json={"confirm": "delete"}).status_code == 409
+
+
+def test_estimate_reloads_credit_after_a_finished_run(client, db, respx_mock):
+    from jobscout.models import RunSummary
+
+    save_secrets(Secrets(apify_token="fictional-token"))
+    route = respx_mock.get(LIMITS_URL).mock(side_effect=[credit_response(5, 1), credit_response(5, 2)])
+    assert client.post("/api/estimate", json={}).json()["credit_usd"] == 4
+    rid = db.start_run("cli", datetime.now())
+    db.finish_run(rid, RunSummary(rid, "done", {}, 1))
+    assert client.post("/api/estimate", json={}).json()["credit_usd"] == 3
+    assert route.call_count == 2
+
+
+def test_failure_to_launch_worker_releases_run_and_pipeline(sample_client, monkeypatch):
+    manager = sample_client.app.state.runs
+
+    def fail(_thread):
+        raise RuntimeError("no worker available")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(threading.Thread, "start", fail)
+        with pytest.raises(RuntimeError, match="no worker"):
+            manager.start("run", None)
+    assert manager.active() is None
+    assert sample_client.get("/api/runs/latest").json()["run"]["status"] == "error"
+    manager.start("run", None)
+    manager.wait(10)
+    assert sample_client.get("/api/runs/latest").json()["run"]["status"] == "done"

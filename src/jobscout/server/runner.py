@@ -57,7 +57,13 @@ class RunManager:
         )
         with self._lock:
             self._owned[run_id] = _Active(cancel, thread)
-        thread.start()
+            try:
+                thread.start()
+            except BaseException:
+                self._owned.pop(run_id)
+                db.interrupt_run(run_id)
+                pipeline.close()
+                raise
         return run_id
 
     def cancel(self, run_id: int) -> bool:

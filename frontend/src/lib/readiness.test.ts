@@ -2,7 +2,7 @@ import { describe, expect, test } from "vitest"
 
 import type { Keys, Settings } from "@/api/types"
 import { OFF_STARTUP_SOURCES } from "@/lib/test-settings"
-import { headlineFor } from "@/screens/main/TopBar"
+import { headlineFor } from "./headline"
 import { profileHasText, readiness } from "./readiness"
 import { queriesFor, sourcesInUse, usesApify } from "./sources"
 
@@ -64,9 +64,19 @@ describe("readiness", () => {
     const indeedOnly: Settings = {
       ...s,
       linkedin: { ...s.linkedin, enabled: false },
-      indeed: { ...s.indeed, enabled: true, queries: ["software engineer"] },
+      indeed: { ...s.indeed, enabled: true, queries: ["software engineer"], countries: ["nl"] },
     }
     expect(readiness(indeedOnly, keys({ apify_token: true }), "Some text", "real")).toEqual([])
+  })
+
+  test("disabled keywords do not count and incomplete Indeed searches say what is missing", () => {
+    const s = ready()
+    s.linkedin.enabled = false
+    expect(readiness(s, keys(), "Text", "real").map((m) => m.id)).toEqual(["keyword"])
+    s.indeed = { ...s.indeed, enabled: true, queries: ["Analyst"], countries: [], job_types: [] }
+    expect(readiness(s, keys({ apify_token: true }), "Text", "real").map((m) => m.what)).toEqual([
+      "Choose an Indeed country", "Choose an Indeed job type",
+    ])
   })
 
   test("free sources alone need no keyword, region or Apify token", () => {

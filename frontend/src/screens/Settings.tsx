@@ -97,7 +97,7 @@ export function Settings({ state, reloadState }: ScreenProps) {
       <main className="mx-auto w-full max-w-3xl px-4 pt-6 md:px-5">
         <h1 className="text-xl font-semibold">Settings</h1>
         <nav aria-label="Settings sections" className="mt-4 border-b">
-          <ScrollStrip>
+          <ScrollStrip active={tab.id}>
             <ul className="flex gap-4 sm:gap-5">
               {SETTINGS_TABS.map((t) => (
                 <li key={t.id} className="shrink-0">

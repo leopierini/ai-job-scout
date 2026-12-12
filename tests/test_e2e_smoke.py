@@ -97,3 +97,33 @@ def test_first_launch_shows_the_setup_wizard_with_a_clean_console(real_server_ur
     assert shot.returncode == 0, f"{shot.stdout}\n{shot.stderr}"
     assert len(list((tmp_path / "shots").glob("*.png"))) == 2 * len(routes)
     assert httpx.get(f"{real_server_url}/api/state").json()["mode"] == "real"
+
+
+def test_review_large_list_and_switch_modes(real_server_url, jobscout_home):
+    from test_db_web import store
+
+    from jobscout.db import Database
+
+    sample = Database(jobscout_home / "sample.db")
+    try:
+        for i in range(60):
+            store(sample, job_id=str(i), source="sample", title=f"Analyst {i}", score=41 + i)
+    finally:
+        sample.close()
+
+    result = subprocess.run(
+        ["node", "scripts/check-review.mjs", real_server_url],
+        cwd=ROOT / "frontend",
+        capture_output=True,
+        text=True,
+        timeout=SHOOT_TIMEOUT_S,
+    )
+    assert result.returncode == 0, f"{result.stdout}\n{result.stderr}"
+    assert httpx.get(f"{real_server_url}/api/state").json()["mode"] == "real"
+    assert not any(httpx.get(f"{real_server_url}/api/jobs/counts").json().values())
+
+
+def test_screenshot_script_refuses_to_start_real_run(real_server_url, tmp_path):
+    result = shoot(real_server_url, tmp_path / "shots", "--start-sample-run", "#/")
+    assert result.returncode != 0 and "outside sample mode" in result.stderr
+    assert httpx.get(f"{real_server_url}/api/runs").json() == []

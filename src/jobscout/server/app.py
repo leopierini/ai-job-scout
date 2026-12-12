@@ -5,7 +5,7 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from fastapi import FastAPI, HTTPException
+from fastapi import Depends, FastAPI, HTTPException
 from fastapi.responses import FileResponse, HTMLResponse
 
 from jobscout.pipeline import build_app_pipeline
@@ -48,7 +48,7 @@ def create_app(
     app.add_middleware(LocalOnlyMiddleware)
     install_error_handlers(app)
     for router in ROUTERS:
-        app.include_router(router)
+        app.include_router(router, dependencies=[Depends(workspace.hold_mode)])
     _serve_frontend(app, static_dir or STATIC_DIR)
 
     return app

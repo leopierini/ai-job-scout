@@ -306,7 +306,7 @@ function OutputsForm({ loaded, readOnly, onDirtyChange, state }: TabProps & { lo
                 <Button type="button" variant="outline" className="bg-card" onClick={() => void checkCsv()} disabled={busy !== null || save.saving}>
                   Check
                 </Button>
-                <a href="/api/export.csv" download className={cn(buttonVariants({ variant: "outline" }), "bg-card")}>
+                <a href={`/api/export.csv?mode=${state.mode}`} download className={cn(buttonVariants({ variant: "outline" }), "bg-card")}>
                   <DownloadIcon aria-hidden="true" />
                   Export now
                 </a>

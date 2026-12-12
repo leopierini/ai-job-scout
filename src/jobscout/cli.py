@@ -1,6 +1,7 @@
 """Command-line interface: run, estimate, cleanup, rescore, export, paths, start."""
 
 import argparse
+import math
 import signal
 import sys
 import threading
@@ -155,11 +156,17 @@ def _estimate(settings: Settings) -> CostEstimate:
         return estimate(settings, kept_linkedin(db, settings))
 
 
+def _max_cost(estimate: CostEstimate) -> str:
+    """Round an upper bound up to the nearest cent, ignoring floating-point noise."""
+    cents = estimate.max_usd * 100
+    return f"${math.ceil(cents - sys.float_info.epsilon * cents) / 100:.2f}"
+
+
 def _cost_line(settings: Settings) -> str:
     est = _estimate(settings)
     searches = est.searches
     results = est.max_results
-    return f"This run can cost up to ${est.max_usd:.2f} on Apify ({plural(searches, 'search', 'searches')}, at most {plural(results, 'result')})."
+    return f"This run can cost up to {_max_cost(est)} on Apify ({plural(searches, 'search', 'searches')}, at most {plural(results, 'result')})."
 
 
 def _cmd_run(args: argparse.Namespace) -> int:
@@ -193,7 +200,7 @@ def _cmd_estimate(_args: argparse.Namespace) -> int:
     est = _estimate(settings)
     print(f"Searches: {est.searches}")
     print(f"Max results: {est.max_results}")
-    print(f"Max cost: ${est.max_usd:.2f}")
+    print(f"Max cost: {_max_cost(est)}")
     if secrets.apify_token:
         with httpx.Client(timeout=15) as client:
             credit = apify_credit(secrets.apify_token, client)
@@ -253,9 +260,12 @@ def _cmd_cleanup(args: argparse.Namespace) -> int:
 
 
 def _cmd_export(args: argparse.Namespace) -> int:
-    path = Path(args.path).expanduser()
-    with closing(Database(paths.db_path())) as db:
-        count = export_csv(db.tracked(), path)
+    try:
+        path = Path(args.path).expanduser()
+        with closing(Database(paths.db_path())) as db:
+            count = export_csv(db.tracked(), path)
+    except (OSError, RuntimeError, ValueError):
+        raise ConfigError("Could not save the CSV. Check the file name and folder permissions.") from None
     print(f"Exported {plural(count, 'job')} to {path}")
     return 0
 

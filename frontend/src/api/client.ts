@@ -1,4 +1,4 @@
-import type { ErrorBody } from "./types"
+import type { AppState, ErrorBody } from "./types"
 
 /** The server refuses any change that doesn't carry this header (see server/security.py). */
 export const APP_HEADER = { "X-Requested-By": "ai-job-scout" } as const
@@ -32,8 +32,16 @@ async function errorFrom(res: Response): Promise<ApiError> {
   return new ApiError(res.status, FALLBACK_MESSAGE)
 }
 
+// Bind this tab to the data it displayed. A different tab can switch the whole server's mode.
+let mode: AppState["mode"] | undefined
+
+export function setWorkspaceMode(value: AppState["mode"] | undefined) {
+  mode = value
+}
+
 async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
   const headers: Record<string, string> = { ...APP_HEADER }
+  if (mode && path !== "/api/state") headers["X-Jobscout-Mode"] = mode
   if (body !== undefined) headers["Content-Type"] = "application/json"
   let res: Response
   try {

@@ -85,6 +85,13 @@ describe("filterJobs", () => {
     expect(pks(filterJobs(jobs, { text: "  ", source: "all", minScore: null }))).toEqual(["a", "b", "c"])
   })
 
+  test("words can be split across fields and match a contact without accents", () => {
+    const lead = job("post", { recruiter: "Rémi", location: "Malmö", title: "Analyst" })
+    const filter = { text: "  MALMO   analyst remi ", source: "all", minScore: null }
+    expect(pks(filterJobs([...jobs, lead], filter))).toEqual(["post"])
+    expect(filterJobs([lead], { ...filter, text: "remi oslo" })).toEqual([])
+  })
+
   test("source and minimum score narrow the list; unscored jobs fail a minimum", () => {
     expect(pks(filterJobs(jobs, { text: "", source: "indeed", minScore: null }))).toEqual(["b"])
     expect(pks(filterJobs(jobs, { text: "", source: "all", minScore: 80 }))).toEqual(["a"])

@@ -2103,3 +2103,52 @@ def test_build_pipeline_no_email_lookup_when_the_source_searches_nothing(db):
     s.filters.languages = ["de"]  # no language the source can search in
     with build_pipeline(s, Secrets(apify_token="t"), db, "p") as p:
         assert p._apify is None
+
+
+def test_late_rescore_cannot_hide_jobs_or_posts_acted_on_during_ai_call(db):
+    job, post = make_job(), make_post("late")
+    for item in (job, post):
+        scored_row(db, item)
+        db.mark_delivery(item.pk, "webhook", "delivered", pushed_status=Status.TO_REVIEW)
+
+    class DuringCall(PostsProvider):
+        def complete(self, prompt):
+            pk = post.pk if "<posts>" in prompt else job.pk
+            db.set_status(pk, Status.APPLIED)
+            return super().complete(prompt)
+
+    provider = DuringCall({post.pk: other_hirer("agency")}, {job.pk: 5})
+    summary = make_pipeline(db, [], provider).rescore()
+    assert summary.status == "done" and summary.counts["scored"] == 0
+    assert {r.pk for r in db.jobs_view("applied")} == {job.pk, post.pk}
+    for item in (job, post):
+        assert db.get(item.pk).score == 80
+        assert db.get_delivery(item.pk, "webhook")["state"] == "delivered"
+
+
+def test_unexpected_error_text_is_not_persisted_in_run_or_events(db, monkeypatch):
+    def broken():
+        raise RuntimeError("private request body")
+
+    pipeline = sample_pipeline(db)
+    monkeypatch.setattr(pipeline, "_filter", broken)
+    summary = pipeline.run()
+    assert summary.status == "error" and summary.error == "The run stopped unexpectedly."
+    assert "private request body" not in repr(db.events(summary.run_id))
+
+
+def test_wellfound_cost_counts_completed_searches_even_without_results(db):
+    from jobscout.sources.wellfound import WellfoundSource
+
+    class Actor:
+        def run_actor(self, actor, payload):
+            if payload["query"] == "second":
+                raise ApifyError("Limit reached", kind="limit")
+            return []
+
+    settings = Settings()
+    settings.wellfound.queries = ["first", "second", "third"]
+    board = WellfoundSource(settings.wellfound, Actor(), threading.Event())
+    summary = make_pipeline(db, [board], settings=settings).run()
+    assert summary.counts["billed_wellfound"] == 0
+    assert summary.cost_usd == pytest.approx(0.005)

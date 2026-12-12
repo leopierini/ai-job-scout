@@ -156,3 +156,29 @@ def test_webhook_unusual_failure_has_no_class_name(respx_mock):
     with pytest.raises(WebhookError) as err:
         WebhookOutput(URL, httpx.Client()).deliver(make_row())
     assert str(err.value) == "The webhook request failed. Check the URL and try again."
+
+
+@pytest.mark.parametrize("filename", ["jobscout.db", "jobscout.db-wal", "sample.db", "profile.md", "secrets.json", "settings.json"])
+def test_exports_cannot_replace_app_data(filename, jobscout_home, client):
+    from jobscout.errors import ConfigError
+
+    path = jobscout_home / filename
+    path.write_text("unchanged")
+    result = client.post("/api/test/csv", json={"path": str(path)})
+    assert result.json()["ok"] is False
+    with pytest.raises(ConfigError, match="separate CSV"):
+        export_csv([], path)
+    assert path.read_text() == "unchanged"
+
+
+def test_file_and_download_agree_on_whitespace_before_formulas(tmp_path):
+    from jobscout.outputs.csv_out import csv_download
+
+    rows = [make_row(title=" \t=1+2", reason="\ufeff @test", company="  Fjord Labs")]
+    path = tmp_path / "jobs.csv"
+    export_csv(rows, path)
+    assert csv_download(rows) == path.read_bytes()
+    with path.open(encoding="utf-8-sig", newline="") as stream:
+        record = next(csv.DictReader(stream))
+    assert record["Title"] == "' \t=1+2" and record["Reason"] == "'\ufeff @test"
+    assert record["Company"] == "  Fjord Labs"

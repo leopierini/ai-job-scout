@@ -113,5 +113,6 @@ def install_error_handlers(app: FastAPI) -> None:
     async def _unknown(_req: Request, exc: Exception) -> JSONResponse:
         log.error("Unhandled error", exc_info=exc)
         response = error_response(500, SERVER_ERROR)
+        response.headers["Cache-Control"] = "no-store"
         response.headers.update(NO_FRAMING)  # the server-error layer sits outside the security middleware
         return response

@@ -1,7 +1,6 @@
 """User settings, secrets and profile, stored as files in the app-data folder."""
 
 import json
-import os
 from datetime import date
 from pathlib import Path
 from typing import Literal
@@ -10,7 +9,7 @@ from urllib.parse import urlsplit
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
 from jobscout.errors import ConfigError
-from jobscout.paths import profile_path, secrets_path, settings_path
+from jobscout.paths import atomic_text, profile_path, secrets_path, settings_path
 
 DEFAULT_BANDS = "\n".join(
     [
@@ -24,7 +23,7 @@ DEFAULT_BANDS = "\n".join(
 
 class _Model(BaseModel):
     # Unknown keys are ignored so older versions can read newer files.
-    model_config = ConfigDict(extra="ignore")
+    model_config = ConfigDict(extra="ignore", allow_inf_nan=False)
 
 
 class Region(_Model):
@@ -384,18 +383,9 @@ def _load_model[T: _Model](path: Path, model: type[T], label: str) -> T:
         ) from None
 
 
-def _write_atomic(path: Path, text: str, mode: int = 0o644) -> None:
-    """Write to a temporary file next to `path`, then swap it in: a crash never leaves half a file."""
-    tmp = path.with_name(f".{path.name}.tmp")
-    try:
-        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, mode)
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
-            f.write(text)
-        os.chmod(tmp, mode)
-        os.replace(tmp, path)
-    except BaseException:
-        tmp.unlink(missing_ok=True)
-        raise
+def _write_atomic(path: Path, text: str) -> None:
+    with atomic_text(path) as stream:
+        stream.write(text)
 
 
 def load_settings() -> Settings:
@@ -403,7 +393,7 @@ def load_settings() -> Settings:
 
 
 def save_settings(s: Settings) -> None:
-    _write_atomic(settings_path(), s.model_dump_json(indent=2), mode=0o600)  # the webhook URL can hold a secret
+    _write_atomic(settings_path(), s.model_dump_json(indent=2))  # the webhook URL can hold a secret
 
 
 def load_secrets() -> Secrets:
@@ -411,7 +401,7 @@ def load_secrets() -> Secrets:
 
 
 def save_secrets(s: Secrets) -> None:
-    _write_atomic(secrets_path(), s.model_dump_json(indent=2), mode=0o600)
+    _write_atomic(secrets_path(), s.model_dump_json(indent=2))
 
 
 def load_profile() -> str:

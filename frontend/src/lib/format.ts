@@ -7,6 +7,12 @@ export function money(amount: number): string {
   return usd.format(amount)
 }
 
+/** Display an upper estimate in whole cents. Don't label a small paid search as free. */
+export function maxCost(amount: number): string {
+  const cents = amount * 100
+  return money(Math.ceil(cents - Number.EPSILON * cents) / 100)
+}
+
 /** elapsed(151) → "2:31"; over an hour, "1:02:05". */
 export function elapsed(seconds: number): string {
   const total = Math.max(0, Math.floor(seconds))

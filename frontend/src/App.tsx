@@ -1,17 +1,41 @@
-import { useCallback, useEffect, useState } from "react"
+import { Component, lazy, Suspense, useCallback, useEffect, useState, type ReactNode } from "react"
 
-import { api, ApiError } from "@/api/client"
+import { api, ApiError, setWorkspaceMode } from "@/api/client"
 import type { AppState } from "@/api/types"
 import { AppBar } from "@/components/AppBar"
 import { ErrorNote } from "@/components/ErrorNote"
 import { Toaster } from "@/components/ui/sonner"
 import { TooltipProvider } from "@/components/ui/tooltip"
 import { navigate, useRoute, type Route } from "@/lib/route"
-import { History } from "@/screens/History"
-import { Main } from "@/screens/Main"
 import { Placeholder } from "@/screens/Placeholder"
-import { Settings } from "@/screens/Settings"
-import { Setup } from "@/screens/Setup"
+
+const Main = lazy(() => import("@/screens/Main").then((m) => ({ default: m.Main })))
+const Setup = lazy(() => import("@/screens/Setup").then((m) => ({ default: m.Setup })))
+const Settings = lazy(() => import("@/screens/Settings").then((m) => ({ default: m.Settings })))
+const History = lazy(() => import("@/screens/History").then((m) => ({ default: m.History })))
+
+// An app update can replace a chunk while a tab is open. Leave reloading up to the user.
+class ScreenBoundary extends Component<{ children: ReactNode }> {
+  state = { failed: false }
+
+  static getDerivedStateFromError() {
+    return { failed: true }
+  }
+
+  render() {
+    if (!this.state.failed) return this.props.children
+    return (
+      <main className="mx-auto w-full max-w-3xl px-4 py-8">
+        <ErrorNote
+          message="This screen couldn't load."
+          hint="Check that AI Job Scout is running, then reload the page."
+          onRetry={() => window.location.reload()}
+          retryLabel="Reload"
+        />
+      </main>
+    )
+  }
+}
 
 type Load = { kind: "loading" } | { kind: "error"; message: string } | { kind: "ready"; state: AppState }
 
@@ -25,7 +49,9 @@ function useAppState() {
   const [load, setLoad] = useState<Load>({ kind: "loading" })
   const reload = useCallback(async () => {
     try {
-      setLoad({ kind: "ready", state: await api.get<AppState>("/api/state") })
+      const state = await api.get<AppState>("/api/state")
+      setWorkspaceMode(state.mode)
+      setLoad({ kind: "ready", state })
     } catch (err) {
       // A corrupt settings file is a 400 whose message says which file and what to do.
       setLoad({ kind: "error", message: err instanceof ApiError ? err.message : String(err) })
@@ -89,7 +115,11 @@ export default function App() {
           </>
         )}
         {load.kind === "ready" && (!needsSetup || onSetup) && (
-          <Screen route={route} state={load.state} reloadState={reload} />
+          <ScreenBoundary>
+            <Suspense fallback={<p role="status" className="px-4 py-6 text-muted-foreground">Loading screen…</p>}>
+              <Screen route={route} state={load.state} reloadState={reload} />
+            </Suspense>
+          </ScreenBoundary>
         )}
       </div>
       <Toaster position="bottom-right" />

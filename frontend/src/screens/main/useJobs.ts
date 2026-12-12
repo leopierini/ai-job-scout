@@ -23,17 +23,24 @@ export function useJobs() {
   const [load, setLoad] = useState<JobsLoad>({ kind: "loading" })
   const viewRef = useRef<View>(view)
   const request = useRef(0)
+  const countsRequest = useRef(0)
+  const pending = useRef(0)
+  const refreshAfterMove = useRef(false)
 
   const loadCounts = useCallback(async () => {
+    const id = ++countsRequest.current
     try {
-      setCounts(await api.get<ViewCounts>("/api/jobs/counts"))
+      const next = await api.get<ViewCounts>("/api/jobs/counts")
+      if (id !== countsRequest.current) return
+      setCounts(next)
       setCountsError(null)
     } catch (err) {
-      setCountsError(messageOf(err))
+      if (id === countsRequest.current) setCountsError(messageOf(err))
     }
   }, [])
 
   const loadView = useCallback(async (v: View, quiet = false) => {
+    if (pending.current) refreshAfterMove.current = true
     const id = ++request.current
     if (!quiet) setLoad({ kind: "loading" })
     try {
@@ -58,7 +65,12 @@ export function useJobs() {
     await Promise.all([loadCounts(), loadView(viewRef.current, true)])
   }, [loadCounts, loadView])
 
-  const setView = useCallback((v: View) => setViewState(v), [])
+  const setView = useCallback((v: View) => {
+    if (v === viewRef.current) return
+    viewRef.current = v
+    setLoad({ kind: "loading" })
+    setViewState(v)
+  }, [])
 
   const removeRow = (pk: string) =>
     setLoad((l) => (l.kind === "ready" ? { kind: "ready", jobs: l.jobs.filter((j) => j.pk !== pk) } : l))
@@ -73,6 +85,8 @@ export function useJobs() {
 
   /** Move a job out of `from` into `to` right away; roll back if the server refuses. */
   const optimistic = async (job: JobOut, from: View, to: View, send: () => Promise<JobOut>): Promise<boolean> => {
+    pending.current++
+    ++countsRequest.current
     removeRow(job.pk)
     shift(from, to)
     try {
@@ -83,6 +97,16 @@ export function useJobs() {
       addRow(job, from)
       toast.error(messageOf(err))
       return false
+    } finally {
+      // Changing tabs or refreshing during a move can return data from before the write.
+      pending.current--
+      if (!pending.current) {
+        if (refreshAfterMove.current) {
+          refreshAfterMove.current = false
+          void loadView(viewRef.current, true)
+        }
+        void loadCounts()
+      }
     }
   }
 

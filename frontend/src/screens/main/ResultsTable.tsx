@@ -11,11 +11,12 @@ import { Button, buttonVariants } from "@/components/ui/button"
 import {
   DropdownMenu,
   DropdownMenuContent,
+  DropdownMenuGroup,
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
 import { Input } from "@/components/ui/input"
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
+import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
@@ -25,7 +26,6 @@ import {
   fullDay,
   isPost,
   monthYear,
-  SOURCE_LABELS,
   sortJobs,
   sourceLabel,
   type SortDir,
@@ -53,7 +53,16 @@ const SORTABLE: Partial<Record<TableColumn, SortKey>> = { score: "score", posted
 const FIRST_DIR: Record<SortKey, SortDir> = { score: "desc", posted: "desc", starts: "asc" }
 
 /** Columns beside score and role are hidden on phones; the role cell shows their content instead. */
-const WIDE_ONLY = "hidden md:table-cell"
+const WIDE_ONLY = "hidden @4xl:table-cell"
+const PAGE_SIZE = 50
+const SORT_OPTIONS: { key: SortKey; dir: SortDir; label: string }[] = [
+  { key: "score", dir: "desc", label: "Best fit" },
+  { key: "score", dir: "asc", label: "Lowest fit" },
+  { key: "posted", dir: "desc", label: "Newest" },
+  { key: "posted", dir: "asc", label: "Oldest" },
+  { key: "starts", dir: "asc", label: "Earliest start" },
+  { key: "starts", dir: "desc", label: "Latest start" },
+]
 
 /** "Amsterdam, North Holland, Netherlands" → "Amsterdam, Netherlands". */
 function shortPlace(location: string): string {
@@ -87,7 +96,7 @@ function RowActions({ job, view, onMove, onRestore, onKeep }: { job: JobOut; vie
   ) : null
   if (view === "archived" || view === "below") {
     return (
-      <div className="flex items-center gap-2">
+      <div className="flex flex-wrap items-center gap-2 @4xl:flex-nowrap">
         {open}
         <Button
           variant="outline"
@@ -101,21 +110,23 @@ function RowActions({ job, view, onMove, onRestore, onKeep }: { job: JobOut; vie
     )
   }
   return (
-    <div className="flex items-center gap-2">
+    <div className="flex flex-wrap items-center gap-2 @4xl:flex-nowrap">
       {open}
       <DropdownMenu>
         <DropdownMenuTrigger asChild>
           <Button variant="outline" size="sm" className="bg-card">
-            Move to…
+            Move to…<span className="sr-only"> {job.title} at {job.company}</span>
             <ChevronDownIcon aria-hidden="true" className="text-muted-foreground" />
           </Button>
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end" className="w-auto">
-          {TAB_ORDER.filter((s) => s !== job.status).map((s) => (
-            <DropdownMenuItem key={s} onSelect={() => onMove(job, s)}>
-              {STATUS_LABELS[s]}
-            </DropdownMenuItem>
-          ))}
+          <DropdownMenuGroup>
+            {TAB_ORDER.filter((s) => s !== job.status).map((s) => (
+              <DropdownMenuItem key={s} onSelect={() => onMove(job, s)}>
+                {STATUS_LABELS[s]}
+              </DropdownMenuItem>
+            ))}
+          </DropdownMenuGroup>
         </DropdownMenuContent>
       </DropdownMenu>
       {job.status !== "not_interested" && (
@@ -124,7 +135,7 @@ function RowActions({ job, view, onMove, onRestore, onKeep }: { job: JobOut; vie
             <Button
               variant="ghost"
               size="icon-sm"
-              aria-label="Not interested"
+              aria-label={`Not interested in ${job.title} at ${job.company}`}
               onClick={() => onMove(job, "not_interested")}
             >
               <XIcon aria-hidden="true" />
@@ -163,7 +174,7 @@ function Why({ job, view }: { job: JobOut; view: View }) {
       )}
       {job.flags.length > 0 && (
         <div className="flex flex-wrap gap-1">
-          {job.flags.map((f) => (
+          {Array.from(new Set(job.flags)).map((f) => (
             <FlagChip key={f} text={f} />
           ))}
         </div>
@@ -236,7 +247,7 @@ function JobRow({
         )
       case "role":
         return (
-          <TableCell key={col} className="min-w-0 py-3 align-top whitespace-normal md:min-w-56">
+          <TableCell key={col} className="min-w-0 py-3 align-top whitespace-normal wrap-anywhere @4xl:min-w-56">
             <button
               type="button"
               className="rounded-sm text-left font-semibold outline-none focus-visible:ring-3 focus-visible:ring-ring"
@@ -253,7 +264,7 @@ function JobRow({
             )}
             <p className="text-13 text-muted-foreground">{meta}</p>
             {/* Phones: the other columns' content, then the actions. */}
-            <div className="mt-2 flex flex-col gap-2 md:hidden">
+            <div className="mt-2 flex flex-col gap-2 @4xl:hidden">
               {columns.includes("why") && <Why job={job} view={view} />}
               {(starts || posted) && (
                 <p className="text-13 text-muted-foreground">
@@ -266,7 +277,7 @@ function JobRow({
         )
       case "why":
         return (
-          <TableCell key={col} className={cn(WIDE_ONLY, "max-w-sm min-w-48 py-3 align-top whitespace-normal")}>
+          <TableCell key={col} className={cn(WIDE_ONLY, "max-w-sm min-w-48 py-3 align-top whitespace-normal wrap-anywhere")}>
             <Why job={job} view={view} />
           </TableCell>
         )
@@ -332,6 +343,8 @@ interface ResultsTableProps extends RowHandlers {
 
 export function ResultsTable(props: ResultsTableProps) {
   const { view, onViewChange, counts, load, onRetry, columns, defaultSort, ...handlers } = props
+  const [limit, setLimit] = useState(PAGE_SIZE)
+  const search = useRef<HTMLInputElement>(null)
   const [text, setText] = useState("")
   const [source, setSource] = useState("all")
   const [minScore, setMinScore] = useState("")
@@ -339,39 +352,65 @@ export function ResultsTable(props: ResultsTableProps) {
   const [expanded, setExpanded] = useState<string | null>(null)
 
   const cols = useMemo(() => {
-    const picked = columns.filter((c) => c in HEADERS)
+    const picked = [...new Set(columns)].filter((c) => c in HEADERS)
     // Score and role are what a row is: always shown, first.
     return [...(["score", "role"] as const), ...picked.filter((c) => c !== "score" && c !== "role")]
   }, [columns])
 
   const minValue = minScore.trim() === "" ? null : Number(minScore)
-  const filter = { text, source, minScore: minValue !== null && Number.isFinite(minValue) ? minValue : null }
-  const filtering = filter.text.trim() !== "" || filter.source !== "all" || filter.minScore !== null
-  const rows = load.kind === "ready" ? sortJobs(filterJobs(load.jobs, filter), sort.key, sort.dir) : []
+  const invalidScore = minValue !== null && (!Number.isInteger(minValue) || minValue < 0 || minValue > 100)
+  const filtering = text.trim() !== "" || source !== "all" || minValue !== null
+  const sources = useMemo(() => {
+    const names = new Set(load.kind === "ready" ? load.jobs.map((j) => j.source) : [])
+    if (source !== "all") names.add(source)
+    return [...names].sort((a, b) => sourceLabel(a).localeCompare(sourceLabel(b)))
+  }, [load, source])
+  const rows = useMemo(() => {
+    if (load.kind !== "ready") return []
+    const filtered = filterJobs(load.jobs, { text, source, minScore: invalidScore ? null : minValue })
+    return sortJobs(filtered, sort.key, sort.dir)
+  }, [load, text, source, invalidScore, minValue, sort])
+
+  const resetList = () => {
+    setLimit(PAGE_SIZE)
+    setExpanded(null)
+  }
+  const changeFilter = (set: (value: string) => void, value: string) => {
+    set(value)
+    resetList()
+  }
+  const changeView = (next: View) => {
+    resetList()
+    onViewChange(next)
+  }
 
   const clearFilters = () => {
     setText("")
     setSource("all")
     setMinScore("")
+    resetList()
+    search.current?.focus()
   }
 
-  const onSort = (key: SortKey) =>
+  const onSort = (key: SortKey) => {
+    resetList()
     setSort((s) => (s.key === key ? { key, dir: s.dir === "asc" ? "desc" : "asc" } : { key, dir: FIRST_DIR[key] }))
+  }
 
   const isMore = view === "archived" || view === "below"
   const count = (v: View) => (counts ? <span className="num text-xs text-muted-foreground">{counts[v]}</span> : null)
 
   return (
-    <Tabs value={view} onValueChange={(v) => onViewChange(v as View)} className="gap-3">
+    <Tabs value={view} onValueChange={(v) => changeView(v as View)} className="@container gap-3">
       <div className="flex items-center gap-4 border-b">
         {/* The active tab's line sits inside the strip (bottom-0), so nothing overflows downwards. */}
-        <ScrollStrip>
+        <ScrollStrip active={view}>
           <TabsList variant="line" aria-label="Job lists" className="h-10 justify-start gap-4 p-0">
             {TAB_ORDER.map((s) => (
               <TabsTrigger
                 key={s}
                 value={s}
-                className="h-full flex-none px-0 text-13 group-data-horizontal/tabs:after:bottom-0"
+                className="h-full flex-none px-0 text-13 text-muted-foreground group-data-horizontal/tabs:after:bottom-0"
               >
                 {STATUS_LABELS[s]} {count(s)}
               </TabsTrigger>
@@ -383,18 +422,20 @@ export function ResultsTable(props: ResultsTableProps) {
             <Button
               variant="ghost"
               size="sm"
-              className={cn("-mx-2 shrink-0 text-13 text-foreground/60", isMore && "text-foreground")}
+              className={cn("-mx-2 shrink-0 text-13 text-muted-foreground", isMore && "text-foreground")}
             >
               {isMore ? viewLabel(view) : "More"} {isMore && count(view)}
               <ChevronDownIcon aria-hidden="true" />
             </Button>
           </DropdownMenuTrigger>
           <DropdownMenuContent align="end" className="w-auto">
-            {MORE_VIEWS.map((m) => (
-              <DropdownMenuItem key={m.view} onSelect={() => onViewChange(m.view)} className="justify-between gap-4">
-                {m.label} {count(m.view)}
-              </DropdownMenuItem>
-            ))}
+            <DropdownMenuGroup>
+              {MORE_VIEWS.map((m) => (
+                <DropdownMenuItem key={m.view} onSelect={() => changeView(m.view)} className="justify-between gap-4">
+                  {m.label} {count(m.view)}
+                </DropdownMenuItem>
+              ))}
+            </DropdownMenuGroup>
           </DropdownMenuContent>
         </DropdownMenu>
       </div>
@@ -414,28 +455,27 @@ export function ResultsTable(props: ResultsTableProps) {
           </p>
         )}
 
-        <div className="flex flex-wrap items-center gap-2" role="search" aria-label="Filter jobs">
+        <div className="flex flex-wrap items-center gap-2 @4xl:flex-nowrap" role="search" aria-label="Filter jobs">
           <Input
-            type="text"
+            ref={search}
+            type="search"
             value={text}
-            onChange={(e) => setText(e.target.value)}
-            placeholder="Filter by role, company or place"
-            aria-label="Filter by role, company or place"
-            className="h-8 w-full bg-card sm:w-72"
+            onChange={(e) => changeFilter(setText, e.target.value)}
+            placeholder="Role, company, place or contact"
+            aria-label="Filter by role, company, place or contact"
+            className="h-8 w-full bg-card @4xl:w-72"
           />
-          <Select value={source} onValueChange={setSource}>
-            <SelectTrigger size="sm" aria-label="Source" className="bg-card">
+          <Select value={source} onValueChange={(value) => changeFilter(setSource, value)}>
+            <SelectTrigger size="sm" aria-label="Source" className="min-w-0 bg-card">
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
-              <SelectItem value="all">All</SelectItem>
-              {Object.entries(SOURCE_LABELS)
-                .filter(([value]) => value !== "sample")
-                .map(([value, label]) => (
-                  <SelectItem key={value} value={value}>
-                    {label}
-                  </SelectItem>
+              <SelectGroup>
+                <SelectItem value="all">All sources</SelectItem>
+                {sources.map((value) => (
+                  <SelectItem key={value} value={value}>{sourceLabel(value)}</SelectItem>
                 ))}
+              </SelectGroup>
             </SelectContent>
           </Select>
           <Input
@@ -444,11 +484,45 @@ export function ResultsTable(props: ResultsTableProps) {
             min={0}
             max={100}
             value={minScore}
-            onChange={(e) => setMinScore(e.target.value)}
+            onChange={(e) => changeFilter(setMinScore, e.target.value)}
             placeholder="Min score"
             aria-label="Minimum score"
+            aria-invalid={invalidScore}
+            aria-describedby={invalidScore ? "score-help" : undefined}
             className="num h-8 w-32 bg-card placeholder:font-sans"
           />
+          <Select
+            value={`${sort.key}-${sort.dir}`}
+            onValueChange={(value) => {
+              const option = SORT_OPTIONS.find((o) => `${o.key}-${o.dir}` === value)
+              if (option) setSort(option)
+              resetList()
+            }}
+          >
+            <SelectTrigger size="sm" aria-label="Sort jobs" className="bg-card @4xl:hidden">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectGroup>
+                {SORT_OPTIONS.map(({ key, dir, label }) => (
+                  <SelectItem key={`${key}-${dir}`} value={`${key}-${dir}`}>{label}</SelectItem>
+                ))}
+              </SelectGroup>
+            </SelectContent>
+          </Select>
+          {filtering && (
+            <Button variant="ghost" size="sm" onClick={clearFilters}>Clear filters</Button>
+          )}
+          {filtering && load.kind === "ready" && (
+            <p role="status" className="text-13 text-muted-foreground">
+              <span className="num">{rows.length}</span> of <span className="num">{load.jobs.length}</span> jobs
+            </p>
+          )}
+          {invalidScore && (
+            <p id="score-help" role="alert" className="w-full text-13 text-destructive">
+              Enter a whole number from 0 to 100 to filter by score.
+            </p>
+          )}
         </div>
 
         {load.kind === "loading" && (
@@ -461,17 +535,10 @@ export function ResultsTable(props: ResultsTableProps) {
           <p className="py-6 text-muted-foreground">Nothing in {viewLabel(view)} yet.</p>
         )}
         {load.kind === "ready" && load.jobs.length > 0 && rows.length === 0 && (
-          <div className="flex flex-wrap items-center gap-3 py-6">
-            <p className="text-muted-foreground">No jobs match these filters.</p>
-            {filtering && (
-              <Button variant="outline" size="sm" className="bg-card" onClick={clearFilters}>
-                Clear filters
-              </Button>
-            )}
-          </div>
+          <p className="py-6 text-muted-foreground">No jobs match these filters.</p>
         )}
         {rows.length > 0 && (
-          <Table className="table-auto">
+          <Table aria-label={viewLabel(view)} className="table-auto">
             <TableHeader>
               <TableRow className="hover:bg-transparent">
                 {cols.map((c) => {
@@ -512,7 +579,7 @@ export function ResultsTable(props: ResultsTableProps) {
               </TableRow>
             </TableHeader>
             <TableBody>
-              {rows.map((job) => (
+              {rows.slice(0, limit).map((job) => (
                 <JobRow
                   key={job.pk}
                   job={job}
@@ -525,6 +592,16 @@ export function ResultsTable(props: ResultsTableProps) {
               ))}
             </TableBody>
           </Table>
+        )}
+        {rows.length > limit && (
+          <div className="flex flex-wrap items-center gap-3">
+            <Button variant="outline" size="sm" onClick={() => setLimit((n) => n + PAGE_SIZE)}>
+              Show more jobs
+            </Button>
+            <p role="status" className="text-13 text-muted-foreground">
+              Showing <span className="num">{limit}</span> of <span className="num">{rows.length}</span>
+            </p>
+          </div>
         )}
       </TabsContent>
     </Tabs>

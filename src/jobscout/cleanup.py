@@ -110,4 +110,4 @@ def archive_closed(
 
 def kept_linkedin(db: Database, s: Settings) -> int:
     """How many LinkedIn jobs the next closed-job check would send to Apify (for the cost estimate)."""
-    return sum(1 for r in closed_candidates(db.tracked(), s.cleanup) if r.source == "linkedin")
+    return db.count_linkedin_checks() if s.cleanup.enabled and s.cleanup.closed else 0

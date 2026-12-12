@@ -6,7 +6,7 @@ import { CostFailed } from "@/components/EstimateNote"
 import { ReadinessLine } from "@/components/ReadinessLine"
 import { Button } from "@/components/ui/button"
 import { useSavedEstimate } from "@/lib/estimate"
-import { money } from "@/lib/format"
+import { maxCost } from "@/lib/format"
 import { navigate } from "@/lib/route"
 import { providerInfo } from "@/lib/providers"
 import { readiness } from "@/lib/readiness"
@@ -93,11 +93,11 @@ export function StepDone({ saved, keys, profile, reloadState, ...nav }: StepDone
         <span key="not-set-up" className="font-normal text-muted-foreground">Shown once your search is set up</span>
       ) : estimate ? (
         <>
-          Up to <span className="num">{money(estimate.max_usd)}</span> on Apify (<span className="num">{estimate.searches}</span>{" "}
+          Up to <span className="num">{maxCost(estimate.max_usd)}</span> on Apify (<span className="num">{estimate.searches}</span>{" "}
           {estimate.searches === 1 ? "search" : "searches"})
         </>
       ) : estimateLoad.kind === "failed" ? (
-        <CostFailed onRetry={() => void reloadEstimate()} className="font-normal" />
+        <CostFailed key="failed" onRetry={() => void reloadEstimate()} className="font-normal" />
       ) : (
         "Working it out…"
       ),

@@ -248,3 +248,9 @@ def test_estimate_hiring_posts_add_to_the_other_boards():
 def test_billed_cost_for_hiring_posts():
     s = Settings()
     assert billed_cost({"linkedin_posts": 100}, s) == pytest.approx(0.07)
+
+
+def test_overflowed_credit_does_not_break_estimate(respx_mock):
+    respx_mock.get(LIMITS_URL).respond(200, text='{"data":{"limits":{"maxMonthlyUsageUsd":1e999},"current":{"monthlyUsageUsd":1}}}')
+    with httpx.Client() as client:
+        assert apify_credit("tok", client) is None

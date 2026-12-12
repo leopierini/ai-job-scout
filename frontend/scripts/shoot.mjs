@@ -35,9 +35,11 @@ function slug(route) {
 }
 
 async function startSampleRun(baseUrl) {
+  const state = await (await fetch(`${baseUrl}/api/state`)).json()
+  if (state.mode !== "sample") throw new Error("Refusing to start a run outside sample mode.")
   const res = await fetch(`${baseUrl}/api/runs`, {
     method: "POST",
-    headers: { ...APP_HEADER, "Content-Type": "application/json" },
+    headers: { ...APP_HEADER, "X-Jobscout-Mode": "sample", "Content-Type": "application/json" },
     body: JSON.stringify({ kind: "run" }),
   })
   if (!res.ok) throw new Error(`Starting a run failed: ${res.status} ${await res.text()}`)
@@ -76,11 +78,13 @@ async function main() {
           if (msg.type() === "warning") warnings.push(`[console.warn] ${where}: ${msg.text()}`)
         })
         page.on("pageerror", (err) => errors.push(`[pageerror] ${where}: ${err.message}`))
-        page.on("request", (req) => {
-          const url = req.url()
+        await page.route("**/*", (request) => {
+          const url = request.request().url()
           if (/^https?:/.test(url) && new URL(url).origin !== origin) {
             errors.push(`[external request] ${where}: ${url}`)
+            return request.abort()
           }
+          return request.continue()
         })
         await page.goto(`${baseUrl}/${route.startsWith("#") ? route : `#${route}`}`, { waitUntil: "networkidle" })
         await page.evaluate(() => document.fonts.ready)

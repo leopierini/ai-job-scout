@@ -13,8 +13,8 @@ describe("keyStatus", () => {
 describe("rescoreLine", () => {
   test("says how many jobs, about how many tokens, and that Apify isn't used", () => {
     expect(rescoreLine({ count: 12, approx_tokens: 48000 })).toBe(
-      "12 jobs will be scored again (about 48,000 tokens). Apify isn't used.",
+      "12 jobs will be scored again (about 48,000 input tokens before retries). Apify isn't used.",
     )
-    expect(rescoreLine({ count: 1, approx_tokens: 900 })).toBe("1 job will be scored again (about 900 tokens). Apify isn't used.")
+    expect(rescoreLine({ count: 1, approx_tokens: 900 })).toBe("1 job will be scored again (about 900 input tokens before retries). Apify isn't used.")
   })
 })

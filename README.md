@@ -20,7 +20,9 @@ Set your job titles, regions and Indeed countries, leave out the places, title w
 
 ### A ranked list, with reasons
 
-Every job gets a score, a one-line reason and flags such as "German B2 required". Filter by role, company or place, open the posting, and mark each job Interested, Applied, Interviewing, Offer or Rejected.
+Every job gets a score, a one-line reason and flags such as "German B2 required". Filter by role, company, place or contact. You can combine words across fields, so a search for `analyst oslo` finds analyst roles in Oslo. Accents and capitalization are optional. Open the posting and mark each job Interested, Applied, Interviewing, Offer or Rejected.
+
+The list shows 50 jobs at a time. **Show more jobs** reveals the next 50. Filters and sorting apply to the whole list. On a narrow screen, use the sort menu next to the filters to order jobs by fit, posting date or start date.
 
 <img src="docs/images/clip-list.gif" width="640" alt="The ranked list: each job with its score, reason and flags, an expanded row with the details, and the Open button taking you to the posting on LinkedIn">
 
@@ -84,11 +86,13 @@ The startup boards on Apify cost more per job: about **$0.003** for Welcome to t
 
 LinkedIn hiring posts cost about **$0.0007 per post** found (25 posts per search by default, so about $0.02 a search), and each work-email lookup about **$0.01 per profile**, whether or not an email is found (10 a run at most by default; set 0 to turn them off). A profile is looked up once: a later lead by the same person gets the email found before.
 
-- **The cost is shown before every run.** The top of the main screen says "Next run up to $…", worked out from your keywords, regions and results limits, next to your remaining Apify credit. It is an upper estimate: it assumes every search returns its maximum number of results (only Wellfound's platform usage and the closed-job check of jobs kept during the run are left out).
+- **The app estimates the Apify cost before every run.** The top of the main screen says "Next run up to $…", worked out from your keywords, regions and results limits, next to your remaining Apify credit. The displayed estimate rounds up to the nearest cent and refreshes after each run. It is an upper estimate: it assumes every search returns its maximum number of results (only Wellfound's platform usage and the closed-job check of jobs kept during the run are left out).
 - **Closed jobs are checked too.** Every run reads your kept LinkedIn jobs again on Apify, about **$0.0002 a job** plus $0.001 for every 50, and archives the ones that no longer take applications. Jobs from companies' own job boards (Ashby, Greenhouse, Lever and others) are checked for free. The estimate counts the jobs you already keep; new LinkedIn jobs kept during the run are checked too, which adds about $0.02 for every 100. Turn it off under **Clean up old jobs** in Settings.
 - **You rarely pay twice for the same posting.** Each search only looks back to your last run, and jobs the app has already seen are never scored again. Repeats can still happen in two ways: a small overlap (60 minutes by default) is added to each search so nothing is missed, and two searches (different keywords or regions) can find the same job. The app removes those repeats, but Apify still charges for them.
 
-## Your data stays on your computer
+**Re-scoring** uses your AI provider without running the searches again. Under **Settings → Data**, the preview counts jobs in To review and Below threshold and estimates input tokens from the actual prompts, including your profile in each batch. Replies and retries can add to usage. Jobs you move to another status keep their scores, even if you move them during a re-score.
+
+## Where your data goes
 
 There is no account and no server run by this project. Your settings, profile, keys and jobs are files on your computer:
 
@@ -100,6 +104,10 @@ There is no account and no server run by this project. Your settings, profile, k
 
 Inside are `settings.json`, `profile.md`, `secrets.json` (your keys) and `jobscout.db` (your jobs), plus a `runtime` folder with the Python the launcher set up. `jobscout paths` prints the exact location (see below). Your keys stay in that folder and are only sent to the service they belong to, such as Apify or your AI provider. The app listens on your own computer only.
 
+If you ask the app to draft a profile, it sends the CV text and your answers to the AI provider you selected. Scoring sends that provider your profile, rules and the postings to evaluate. Use a local model if you want to keep those AI requests on your computer.
+
+Sample and real jobs live in separate databases. Switching modes affects the whole app. If you have it open in another tab, reload that tab before continuing.
+
 With LinkedIn hiring posts on, `jobscout.db` also keeps, for each post, the author's name, headline and profile link, the post's text and, when one is found, the author's work email. These are sent only to your AI provider (to read the post), to the email actor on Apify (the profile link, for the lookup) and to the outputs you turn on (Notion, the CSV file, the webhook).
 
 **Updating:** download the new ZIP, unzip it, and double-click the launcher. Your data lives outside the app folder, so nothing is lost.
@@ -109,7 +117,7 @@ With LinkedIn hiring posts on, `jobscout.db` also keeps, for each post, the auth
 Your jobs always appear in the app. Under **Settings, then Outputs** you can also send them to:
 
 - **Notion.** Create an integration at notion.so/my-integrations, add it to a Notion page, and paste its token and the page's link. The app creates the jobs database inside that page for you, then adds each new job to it. Statuses you change in Notion are read back before the next run.
-- **CSV file.** Writes your tracked jobs to a spreadsheet file you can open in Excel or Numbers. It can export after every run, and **Settings, then Data** has an Export to CSV button.
+- **CSV file.** Writes your tracked jobs to a spreadsheet file you can open in Excel or Numbers. It can export after every run, and **Settings, then Data** has an Export to CSV button. Choose a dedicated CSV path because each export replaces that file. The app refuses to overwrite its database, settings, profile or keys.
 - **Webhook.** The app sends one JSON POST per job at or above your minimum score. Jobs below the minimum are sent too if you turn on **Also send jobs below the minimum to your outputs** (under **Settings, then Profile & rules**). After a re-score, jobs that still qualify are sent again with the same `id`, so your automation can update the existing row instead of adding a new one. The body has these fields: `id`, `source`, `job_id`, `title`, `company`, `location`, `salary`, `url`, `score`, `reason`, `flags`, `status`, `start_date`, `deadline`, `posted`, `recruiter`, `recruiter_title`, `recruiter_url`, `recruiter_email` and `keyword`. For a LinkedIn hiring post, `recruiter` is the post's author and `recruiter_email` their work email (empty when none was found). Use the **Send a test job** button in the app to send a sample job while you set up the receiving end.
 
 Webhook recipes, to reach Google Sheets, Airtable, Slack, email and more:
@@ -120,16 +128,16 @@ Webhook recipes, to reach Google Sheets, Airtable, Slack, email and more:
 
 ## For terminal users
 
-The app is a Python package managed with [uv](https://docs.astral.sh/uv/). From the project folder:
+The app is a Python package managed with [uv](https://docs.astral.sh/uv/). From the project folder, set the source path for your shell with `export PYTHONPATH=src` on macOS or Linux, or `$env:PYTHONPATH = "src"` in PowerShell. Then run any of these commands.
 
 ```sh
-uv run jobscout start      # open the app (--port N, --no-browser, --sample)
-uv run jobscout run        # search, score and save new jobs (--window today|week|month|N, --sample)
-uv run jobscout estimate   # the most a run can cost, and your Apify credit left
-uv run jobscout cleanup    # archive stale and closed jobs (--dry-run only lists them; both read LinkedIn jobs on Apify)
-uv run jobscout rescore    # score stored jobs again (--yes skips the question)
-uv run jobscout export jobs.csv   # write your tracked jobs to a CSV file
-uv run jobscout paths      # show where your files are
+uv run python -m jobscout.cli start      # open the app (--port N, --no-browser, --sample)
+uv run python -m jobscout.cli run        # search, score and save new jobs (--window today|week|month|N, --sample)
+uv run python -m jobscout.cli estimate   # the most a run can cost, and your Apify credit left
+uv run python -m jobscout.cli cleanup    # archive stale and closed jobs (--dry-run only lists them; both read LinkedIn jobs on Apify)
+uv run python -m jobscout.cli rescore    # score stored jobs again (--yes skips the question)
+uv run python -m jobscout.cli export jobs.csv   # write your tracked jobs to a CSV file
+uv run python -m jobscout.cli paths      # show where your files are
 ```
 
 The command line uses the same settings, keys and jobs as the app, so set things up in the app first. `run` prints the most it can cost before it spends anything.
@@ -141,7 +149,7 @@ These run `jobscout run` each morning at 08:00. Replace the folder with where yo
 **cron (macOS, Linux)**, added with `crontab -e`:
 
 ```cron
-0 8 * * * cd "$HOME/ai-job-scout" && "$HOME/.local/bin/uv" run jobscout run >> "$HOME/ai-job-scout.log" 2>&1
+0 8 * * * cd "$HOME/ai-job-scout" && PYTHONPATH=src "$HOME/.local/bin/uv" run python -m jobscout.cli run >> "$HOME/ai-job-scout.log" 2>&1
 ```
 
 **launchd (macOS)**, saved as `~/Library/LaunchAgents/com.ai-job-scout.daily.plist` and loaded with `launchctl load ~/Library/LaunchAgents/com.ai-job-scout.daily.plist`. Replace `YOU` with your user name:
@@ -156,7 +164,7 @@ These run `jobscout run` each morning at 08:00. Replace the folder with where yo
   <array>
     <string>/bin/zsh</string>
     <string>-c</string>
-    <string>cd /Users/YOU/ai-job-scout &amp;&amp; /Users/YOU/.local/bin/uv run jobscout run</string>
+    <string>cd /Users/YOU/ai-job-scout &amp;&amp; PYTHONPATH=src /Users/YOU/.local/bin/uv run python -m jobscout.cli run</string>
   </array>
   <key>StartCalendarInterval</key>
   <dict><key>Hour</key><integer>8</integer><key>Minute</key><integer>0</integer></dict>
@@ -182,7 +190,7 @@ In the launchd file, add this inside the main `<dict>`:
 **Task Scheduler (Windows)**, from a Command Prompt:
 
 ```bat
-schtasks /Create /TN "AI Job Scout" /SC DAILY /ST 08:00 /TR "cmd /c cd /d C:\ai-job-scout && uv run jobscout run"
+schtasks /Create /TN "AI Job Scout" /SC DAILY /ST 08:00 /TR "cmd /c cd /d C:\ai-job-scout && set PYTHONPATH=src&& uv run python -m jobscout.cli run"
 ```
 
 Each scheduled run spends Apify credit, so check `jobscout estimate` first. Only one run can be active at a time: if the app is in the middle of a run, the scheduled one says so and stops.

@@ -1,16 +1,13 @@
 """Job lists, status changes, CSV export and reset."""
 
-import uuid
-from dataclasses import asdict
 from datetime import date
 
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import Response
 from pydantic import BaseModel
 
-from jobscout import paths
 from jobscout.models import JobRow, Status
-from jobscout.outputs.csv_out import export_csv
+from jobscout.outputs.csv_out import csv_download
 from jobscout.server.workspace import Workspace
 
 router = APIRouter(prefix="/api")
@@ -33,7 +30,7 @@ def _workspace(request: Request) -> Workspace:
 
 
 def _job_out(row: JobRow) -> dict:
-    out = {"pk": row.pk} | {k: v for k, v in asdict(row).items() if k not in HIDDEN_FIELDS}
+    out = {"pk": row.pk} | {k: v for k, v in vars(row).items() if k not in HIDDEN_FIELDS}
     out["state"], out["status"] = row.state.value, row.status.value
     return out
 
@@ -54,7 +51,7 @@ def _changed(request: Request, pk: str, change: str, *args) -> dict:
 @router.get("/jobs")
 def list_jobs(request: Request, view: str = "to_review") -> list[dict]:
     try:
-        rows = _workspace(request).db().jobs_view(view)
+        rows = _workspace(request).db().jobs_view(view, summary=True)
     except ValueError:
         raise HTTPException(400, "That list doesn't exist.") from None
     return [_job_out(r) for r in rows]
@@ -83,12 +80,7 @@ def keep_job(pk: str, request: Request) -> dict:
 @router.get("/export.csv")
 def export(request: Request) -> Response:
     rows = _workspace(request).db().tracked()
-    temp = paths.app_dir() / f"export-{uuid.uuid4().hex}.csv"
-    try:
-        export_csv(rows, temp)
-        content = temp.read_bytes()
-    finally:
-        temp.unlink(missing_ok=True)
+    content = csv_download(rows)
     name = f"ai-job-scout-jobs-{date.today().isoformat()}.csv"
     return Response(content, media_type="text/csv", headers={"Content-Disposition": f'attachment; filename="{name}"'})
 

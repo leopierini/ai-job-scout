@@ -63,8 +63,8 @@ class StepRunner:
                 status, stopped = "cancelled", CANCELLED
                 self._emit("skipped", str(exc))
                 continue
-            except Exception as exc:  # noqa: BLE001 - any failure ends the run with a readable step error
-                message = str(exc) or type(exc).__name__
+            except Exception:  # Unexpected errors can include credentials or the full request body.
+                message = UNEXPECTED
                 status, error, stopped = "error", message, AFTER_ERROR
                 self._emit("error", message)
                 continue

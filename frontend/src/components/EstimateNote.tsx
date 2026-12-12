@@ -1,6 +1,6 @@
 import { TriangleAlertIcon } from "lucide-react"
 
-import { money } from "@/lib/format"
+import { maxCost, money } from "@/lib/format"
 import type { LiveEstimate } from "@/lib/estimate"
 
 export const ESTIMATE_FAILED = "Couldn't work out the cost. Check your keys and try again."
@@ -40,7 +40,7 @@ export function EstimateNote({ live, lead, credit, sample = false }: EstimateNot
   return (
     <div className="flex flex-col gap-2">
       <p>
-        {lead} <span className="num font-medium">{money(estimate.max_usd)}</span> (
+        {lead} <span className="num font-medium">{maxCost(estimate.max_usd)}</span> (
         <span className="num">{estimate.searches}</span> {estimate.searches === 1 ? "search" : "searches"}).
       </p>
       {credit !== null && estimate.max_usd > credit && (

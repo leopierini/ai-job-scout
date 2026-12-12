@@ -291,7 +291,7 @@ export function applySearch(s: Settings, search: SearchState): Settings {
 // --- Done --------------------------------------------------------------------
 
 /** The step that fixes each missing item. Regions are chosen on the You step, keywords and the token on Search. */
-const STEP_FOR: Record<MissingId, number> = { ai_key: 1, profile: 2, region: 2, keyword: 3, apify_token: 3 }
+const STEP_FOR: Record<MissingId, number> = { ai_key: 1, profile: 2, region: 2, keyword: 3, indeed: 3, apify_token: 3 }
 
 /**
  * Where a readiness item links inside the wizard: its step, not Settings (which the app sends back to the wizard

@@ -1,8 +1,15 @@
 import { describe, expect, test } from "vitest"
 
-import { STATUS_LABELS, STEP_STATUS_LABELS, STEP_TITLES, elapsed, elapsedLabel, money, relativeDay } from "./format"
+import { STATUS_LABELS, STEP_STATUS_LABELS, STEP_TITLES, elapsed, elapsedLabel, maxCost, money, relativeDay } from "./format"
 
 describe("money", () => {
+  test("upper estimates round up to cents without adding a cent for floating point noise", () => {
+    expect(maxCost(0)).toBe("$0.00")
+    expect(maxCost(0.00005)).toBe("$0.01")
+    expect(maxCost(0.1 + 0.2)).toBe("$0.30")
+    expect(maxCost(1.201)).toBe("$1.21")
+  })
+
   test("two decimals with a dollar sign", () => {
     expect(money(1.8)).toBe("$1.80")
     expect(money(0)).toBe("$0.00")

@@ -466,3 +466,57 @@ def test_server_error_forbids_framing(static_dir):
         res = c.get("/api/boom")
     assert res.status_code == 500
     _assert_no_framing(res)
+
+
+def test_stale_sample_tab_cannot_access_or_reset_real_data(client):
+    stale = {"X-Jobscout-Mode": "sample"}
+    for path in ("/api/profile", "/api/jobs", "/api/settings"):
+        response = client.get(path, headers=stale)
+        assert response.status_code == 412 and "Reload" in response.json()["error"]
+    assert client.post("/api/reset", headers=stale, json={"confirm": "delete"}).status_code == 412
+    assert client.post("/api/runs", headers=stale, json={"kind": "run"}).status_code == 412
+    assert client.get("/api/export.csv?mode=sample").status_code == 412
+    assert client.get("/api/export.csv?mode=real").status_code == 200
+
+
+def test_private_responses_are_not_cached(client):
+    for path in ("/api/profile", "/api/settings", "/api/keys", "/api/export.csv"):
+        response = client.get(path)
+        assert response.headers["cache-control"] == "no-store"
+        assert response.headers["x-content-type-options"] == "nosniff"
+
+
+def test_mode_switch_waits_for_readers_and_blocks_stale_requests():
+    import asyncio
+    from contextlib import asynccontextmanager
+
+    from fastapi import HTTPException, Request
+
+    from jobscout.server.workspace import Workspace
+
+    async def exercise():
+        workspace = Workspace(sample=True)
+        hold = asynccontextmanager(workspace.hold_mode)
+        headers = [(b"x-jobscout-mode", b"sample")]
+        jobs = Request({"type": "http", "path": "/api/jobs", "headers": headers})
+        mode = Request({"type": "http", "path": "/api/mode", "headers": headers})
+        waiting = asyncio.Event()
+
+        async def change():
+            waiting.set()
+            async with hold(mode):
+                workspace.set_mode("real")
+
+        async with hold(jobs):
+            async with hold(jobs):  # two readers can overlap
+                switch = asyncio.create_task(change())
+                await waiting.wait()
+                assert workspace.mode == "sample"
+            assert not switch.done()
+        await switch
+        with pytest.raises(HTTPException) as error:
+            async with hold(jobs):
+                pytest.fail("A stale request reached the real workspace.")
+        assert error.value.status_code == 412
+
+    asyncio.run(exercise())

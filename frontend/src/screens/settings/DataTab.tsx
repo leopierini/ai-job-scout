@@ -54,14 +54,14 @@ export function DataTab({ state, readOnly }: TabProps) {
     <div className="flex flex-col gap-10">
       <Section
         title="Re-score jobs"
-        intro="After you change your profile or rules, score the jobs still in To review again so their scores follow the new rules."
+        intro="Update scores for jobs in To review and Below threshold after you change your profile or rules. Jobs you acted on keep their scores."
       >
         <Rescore preview={preview} onRetry={() => void loadPreview()} readOnly={readOnly} />
       </Section>
 
       <Section title="Export to CSV" intro="Download every job you're tracking, with its score and status, as one file.">
         <div>
-          <a href="/api/export.csv" download className={cn(buttonVariants({ variant: "outline" }), "bg-card")}>
+          <a href={`/api/export.csv?mode=${state.mode}`} download className={cn(buttonVariants({ variant: "outline" }), "bg-card")}>
             <DownloadIcon aria-hidden="true" />
             Export to CSV
           </a>
@@ -135,7 +135,7 @@ function Rescore({ preview, onRetry, readOnly }: { preview: PreviewLoad; onRetry
 
   return (
     <div className="flex flex-col items-start gap-3">
-      <p>{p.count === 0 ? "No jobs to score again: none are in To review." : rescoreLine(p)}</p>
+      <p>{p.count === 0 ? "No jobs are waiting for review or below the threshold." : rescoreLine(p)}</p>
       <Button
         type="button"
         variant="outline"
@@ -151,7 +151,7 @@ function Rescore({ preview, onRetry, readOnly }: { preview: PreviewLoad; onRetry
           <AlertDialogHeader>
             <AlertDialogTitle>Re-score {p.count === 1 ? "1 job" : `${p.count} jobs`}?</AlertDialogTitle>
             <AlertDialogDescription>
-              {rescoreLine(p)} Your AI provider charges for the tokens. Statuses are kept.
+              {rescoreLine(p)} Your AI provider may charge for input and replies. Statuses are kept.
             </AlertDialogDescription>
           </AlertDialogHeader>
           {error && (

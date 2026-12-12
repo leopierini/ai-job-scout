@@ -13,7 +13,7 @@ function Item({ term, children }: { term: string; children: ReactNode }) {
   return (
     <div className="grid grid-cols-[96px_1fr] gap-2">
       <dt className="text-muted-foreground">{term}</dt>
-      <dd className="min-w-0 break-words">{children}</dd>
+      <dd className="min-w-0 wrap-anywhere">{children}</dd>
     </div>
   )
 }
@@ -22,8 +22,8 @@ function Item({ term, children }: { term: string; children: ReactNode }) {
 export function JobRowDetails({ job, id, showReason }: { job: JobOut; id: string; showReason: boolean }) {
   return (
     <div id={id} className="flex flex-col gap-3 py-1 text-13">
-      {showReason && job.reason && <p className="max-w-prose whitespace-normal">{job.reason}</p>}
-      <dl className="grid gap-x-8 gap-y-1 whitespace-normal md:grid-cols-2">
+      {showReason && job.reason && <p className="max-w-prose whitespace-normal wrap-anywhere">{job.reason}</p>}
+      <dl className="grid gap-x-8 gap-y-1 whitespace-normal @4xl:grid-cols-2">
         <Item term="Place">{job.location || "Not given"}</Item>
         <Item term="Deadline">{fullDay(job.deadline) || "Not given"}</Item>
         {job.recruiter && (

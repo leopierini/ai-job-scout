@@ -38,10 +38,13 @@ def _blocked(scope: Scope) -> bool:
     return scope["method"] not in SAFE_METHODS and headers.get(APP_HEADER) != APP_HEADER_VALUE
 
 
-def _forbid_framing(send: Send) -> Send:
+def _response_headers(send: Send, *, api: bool) -> Send:
     async def wrapped(message: Message) -> None:
         if message["type"] == "http.response.start":
             headers = MutableHeaders(scope=message)
+            if api:
+                headers["Cache-Control"] = "no-store"
+            headers["X-Content-Type-Options"] = "nosniff"
             for name, value in NO_FRAMING.items():
                 headers[name] = value
         await send(message)
@@ -57,7 +60,7 @@ class LocalOnlyMiddleware:
         if scope["type"] != "http":
             await self.app(scope, receive, send)
             return
-        send = _forbid_framing(send)
+        send = _response_headers(send, api=scope["path"].startswith("/api/"))
         if _blocked(scope):
             response = JSONResponse({"error": BLOCKED, "fields": None}, status_code=403)
             await response(scope, receive, send)

@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test, vi } from "vitest"
 
-import { ApiError, OFFLINE_MESSAGE, api } from "./client"
+import { ApiError, OFFLINE_MESSAGE, api, setWorkspaceMode } from "./client"
 
 function stubFetch(response: Response | Error) {
   const fn = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit) => {
@@ -11,7 +11,10 @@ function stubFetch(response: Response | Error) {
   return fn
 }
 
-afterEach(() => vi.unstubAllGlobals())
+afterEach(() => {
+  vi.unstubAllGlobals()
+  setWorkspaceMode(undefined)
+})
 
 describe("api", () => {
   test("every request carries the app header; a body is sent as JSON", async () => {
@@ -24,6 +27,16 @@ describe("api", () => {
     expect(init?.method).toBe("POST")
     expect(init?.headers).toMatchObject({ "X-Requested-By": "ai-job-scout", "Content-Type": "application/json" })
     expect(init?.body).toBe('{"kind":"run"}')
+  })
+
+  test("the tab pins requests to the mode it last loaded", async () => {
+    setWorkspaceMode("sample")
+    const post = stubFetch(Response.json({ run_id: 7 }))
+    await api.send("POST", "/api/runs", { kind: "run" })
+    expect(post.mock.calls[0][1]?.headers).toMatchObject({ "X-Jobscout-Mode": "sample" })
+    const reload = stubFetch(Response.json({ mode: "real" }))
+    await api.get("/api/state")
+    expect(reload.mock.calls[0][1]?.headers).not.toHaveProperty("X-Jobscout-Mode")
   })
 
   test("a GET carries the header too, and can return null", async () => {

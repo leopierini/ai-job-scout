@@ -4,15 +4,13 @@ Private to the engine (the pipeline and the CLI). Output errors are recorded per
 """
 
 from collections.abc import Callable
-from pathlib import Path
 
 from jobscout.db import Database
-from jobscout.errors import NotionError, WebhookError
+from jobscout.errors import ConfigError, NotionError, WebhookError
 from jobscout.models import ACTIVE_STATUSES, JobRow, JobState, ScoreResult, Status
-from jobscout.outputs.csv_out import export_csv
+from jobscout.outputs.csv_out import csv_path, export_csv
 from jobscout.outputs.notion import NotionClient
 from jobscout.outputs.webhook import WebhookOutput
-from jobscout.paths import app_dir
 from jobscout.settings import CsvOutputSettings
 
 NOTION, WEBHOOK = "notion", "webhook"
@@ -97,9 +95,10 @@ def auto_export_csv(db: Database, cfg: CsvOutputSettings) -> str | None:
     """Write the tracked jobs to the CSV when auto-export is on; returns a note if it couldn't be saved."""
     if not (cfg.enabled and cfg.auto_export):
         return None
-    path = Path(cfg.path).expanduser() if cfg.path.strip() else app_dir() / "jobs.csv"
     try:
-        export_csv(db.tracked(), path)
+        export_csv(db.tracked(), csv_path(cfg.path))
+    except ConfigError as exc:
+        return f"CSV not saved. {exc}"
     except OSError as exc:
         return f"CSV not saved ({exc.strerror or 'the file could not be written'})"
     return None

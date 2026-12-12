@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react"
+import { useCallback, useEffect, useRef, useState } from "react"
 
 import { api, ApiError } from "@/api/client"
 import type { Estimate, Settings } from "@/api/types"
@@ -13,14 +13,17 @@ export type LiveEstimate =
 
 /** The cost of a run with `settings` (saved or not), worked out again shortly after each change. */
 export function useLiveEstimate(settings: Settings): LiveEstimate {
-  const [state, setState] = useState<LiveEstimate>({ kind: "loading" })
+  const [state, setState] = useState<{ body: string; result: LiveEstimate } | null>(null)
   const body = JSON.stringify({ settings })
   useEffect(() => {
     let live = true
     const timer = setTimeout(() => {
       api.send<Estimate>("POST", "/api/estimate", JSON.parse(body)).then(
-        (estimate) => live && setState({ kind: "ready", estimate }),
-        (err: unknown) => live && setState({ kind: "failed", invalid: err instanceof ApiError && err.status === 422 }),
+        (estimate) => live && setState({ body, result: { kind: "ready", estimate } }),
+        (err: unknown) => {
+          const invalid = err instanceof ApiError && err.status === 422
+          if (live) setState({ body, result: { kind: "failed", invalid } })
+        },
       )
     }, ESTIMATE_DELAY_MS)
     return () => {
@@ -28,7 +31,7 @@ export function useLiveEstimate(settings: Settings): LiveEstimate {
       clearTimeout(timer)
     }
   }, [body])
-  return state
+  return state?.body === body ? state.result : { kind: "loading" }
 }
 
 /** The cost of the next run with the saved settings. */
@@ -39,20 +42,25 @@ export function canFindJobs(sample: boolean, load: EstimateLoad, busy: boolean):
   return !busy && (sample || load.kind === "ready")
 }
 
-/** The cost of the next run with the saved settings, and `reload` to work it out again (after a run, or to retry
- * a failure). A known cost stays on screen while it is worked out again. */
+/** Refresh after a run. Keep Find jobs disabled until the new cost has arrived. */
 export function useSavedEstimate() {
   const [load, setLoad] = useState<EstimateLoad>({ kind: "loading" })
-  const reload = useCallback(async () => {
-    setLoad((l) => (l.kind === "ready" ? l : { kind: "loading" }))
+  const request = useRef(0)
+  const fetchEstimate = useCallback(async () => {
+    const id = ++request.current
     try {
-      setLoad({ kind: "ready", estimate: await api.send<Estimate>("POST", "/api/estimate", { settings: null }) })
+      const estimate = await api.send<Estimate>("POST", "/api/estimate", { settings: null })
+      if (id === request.current) setLoad({ kind: "ready", estimate })
     } catch {
-      setLoad({ kind: "failed" })
+      if (id === request.current) setLoad({ kind: "failed" })
     }
   }, [])
   useEffect(() => {
-    void reload()
-  }, [reload])
+    void fetchEstimate()
+  }, [fetchEstimate])
+  const reload = useCallback(() => {
+    setLoad({ kind: "loading" })
+    return fetchEstimate()
+  }, [fetchEstimate])
   return { load, reload }
 }

@@ -108,4 +108,8 @@ def apify_credit(token: str, client: httpx.Client) -> float | None:
         return None
     if not isinstance(limit, (int, float)) or not isinstance(used, (int, float)):
         return None
-    return max(0.0, float(limit) - float(used))
+    try:
+        remaining = float(limit) - float(used)
+    except OverflowError:
+        return None
+    return max(0.0, remaining) if math.isfinite(remaining) else None

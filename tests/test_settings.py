@@ -144,7 +144,7 @@ def test_saves_are_atomic(monkeypatch):
     save_settings(Settings())
     save_profile("Old profile.")
     save_secrets(Secrets(apify_token="old-token"))
-    import jobscout.settings as settings_module
+    import os
 
     def broken_replace(src, dst):
         raise OSError("disk full")
@@ -152,7 +152,7 @@ def test_saves_are_atomic(monkeypatch):
     s = Settings()
     s.scoring.min_score = 5
     with monkeypatch.context() as m:
-        m.setattr(settings_module.os, "replace", broken_replace)
+        m.setattr(os, "replace", broken_replace)
         for save in (lambda: save_settings(s), lambda: save_profile("New"), lambda: save_secrets(Secrets(apify_token="n"))):
             with pytest.raises(OSError):
                 save()
@@ -183,3 +183,22 @@ def test_linkedin_posts_defaults():
     with pytest.raises(ValidationError):
         LinkedInPostsSettings(max_email_lookups_per_run=51)
     assert LinkedInPostsSettings(max_email_lookups_per_run=0).max_email_lookups_per_run == 0
+
+
+def test_overlapping_writes_have_independent_private_files():
+    from jobscout.paths import atomic_text, profile_path
+
+    with atomic_text(profile_path()) as first:
+        first.write("First")
+        save_profile("Second")
+        assert load_profile() == "Second"
+    assert load_profile() == "First"
+    assert not list(app_dir().glob(".*.tmp"))
+    if sys.platform != "win32":
+        assert profile_path().stat().st_mode & 0o777 == 0o600
+
+
+@pytest.mark.parametrize("price", ["Infinity", "NaN", "1e999"])
+def test_non_finite_prices_cannot_break_the_next_estimate(price):
+    with pytest.raises(ValidationError):
+        LinkedInSettings(price_per_result=price)

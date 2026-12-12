@@ -443,3 +443,13 @@ def test_cleanup_says_linkedin_jobs_need_a_token(capsys):
     stored_job(job_id="4400000002", url="https://uk.linkedin.com/jobs/view/product-intern-at-fjord-labs-4400000002")
     assert main(["cleanup", "--dry-run"]) == 0
     assert "1 LinkedIn job not checked for closing: add your Apify token." in capsys.readouterr().out
+
+
+def test_tiny_paid_search_does_not_display_as_free(capsys):
+    settings = Settings()
+    settings.linkedin.keywords = ["analyst"]
+    settings.linkedin.regions = [Region(name="Norway", geo_id="1")]
+    settings.linkedin.cap_per_keyword = 1
+    save_settings(settings)
+    assert main(["estimate"]) == 0
+    assert "Max cost: $0.01" in capsys.readouterr().out

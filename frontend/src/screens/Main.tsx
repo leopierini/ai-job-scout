@@ -7,63 +7,51 @@ import { EmptyState } from "@/components/EmptyState"
 import { ErrorNote } from "@/components/ErrorNote"
 import { Button } from "@/components/ui/button"
 import { canFindJobs, useSavedEstimate } from "@/lib/estimate"
-import { money } from "@/lib/format"
+import { maxCost } from "@/lib/format"
+import { WINDOWS, type WindowValue } from "@/lib/headline"
 import { readiness, type Missing } from "@/lib/readiness"
 import { sourcesText, usesApify } from "@/lib/sources"
 import { ResultsTable } from "./main/ResultsTable"
 import { RunPanel } from "./main/RunPanel"
-import { TopBar, WINDOWS, type WindowValue } from "./main/TopBar"
+import { TopBar } from "./main/TopBar"
 import { useJobs } from "./main/useJobs"
 import { useRun } from "./main/useRun"
 
-type SettingsLoad = { kind: "loading" } | { kind: "error"; message: string } | { kind: "ready"; settings: Settings }
+type SettingsLoad =
+  | { kind: "loading" }
+  | { kind: "error"; message: string }
+  | { kind: "ready"; settings: Settings; missing: Missing[] }
 
-function useSettings() {
+/** Read the settings once for the headline, columns and setup checks. */
+async function loadSettings(sample: boolean): Promise<SettingsLoad> {
+  const request = api.get<Settings>("/api/settings")
+  if (sample) return { kind: "ready", settings: await request, missing: [] }
+  const [settings, keys, profile] = await Promise.all([
+    request,
+    api.get<Keys>("/api/keys"),
+    api.get<{ text: string }>("/api/profile"),
+  ])
+  return { kind: "ready", settings, missing: readiness(settings, keys, profile.text, "real") }
+}
+
+function useSettings(sample: boolean) {
   const [load, setLoad] = useState<SettingsLoad>({ kind: "loading" })
   const reload = useCallback(async () => {
-    setLoad({ kind: "loading" })
     try {
-      setLoad({ kind: "ready", settings: await api.get<Settings>("/api/settings") })
+      setLoad(await loadSettings(sample))
     } catch (err) {
       setLoad({ kind: "error", message: err instanceof ApiError ? err.message : String(err) })
     }
-  }, [])
+  }, [sample])
   useEffect(() => {
     void reload()
   }, [reload])
   return { load, reload }
 }
 
-/**
- * What a real search still needs (lib/readiness), or null while it loads; `reload` reads the settings, keys and
- * profile again. Sample data needs nothing. If they can't be read, nothing is listed: starting a run then says
- * what's wrong.
- */
-function useReadiness(sample: boolean) {
-  const [load, setLoad] = useState<Missing[] | "failed" | null>(null)
-  const reload = useCallback(async () => {
-    try {
-      const [settings, keys, profile] = await Promise.all([
-        api.get<Settings>("/api/settings"),
-        api.get<Keys>("/api/keys"),
-        api.get<{ text: string }>("/api/profile"),
-      ])
-      setLoad(readiness(settings, keys, profile.text, "real"))
-    } catch {
-      setLoad("failed")
-    }
-  }, [])
-  useEffect(() => {
-    if (!sample) void reload()
-  }, [sample, reload])
-  const missing: Missing[] | null = sample || load === "failed" ? [] : load
-  return { missing, reload }
-}
-
-
 /** The main screen (layout A): the run on the left, the results table as the main area. */
 export function Main({ state }: ScreenProps) {
-  const settings = useSettings()
+  const { load: settings, reload: reloadSettings } = useSettings(state.mode === "sample")
   const { load: estimateLoad, reload: reloadEstimate } = useSavedEstimate()
   const estimate = estimateLoad.kind === "ready" ? estimateLoad.estimate : null
   const sample = state.mode === "sample"
@@ -76,18 +64,18 @@ export function Main({ state }: ScreenProps) {
   const run = useRun(onRunEnd)
   const [searchWindow, setSearchWindow] = useState<WindowValue>("last")
 
-  const s = settings.load.kind === "ready" ? settings.load.settings : null
-  const { missing, reload: reloadReadiness } = useReadiness(sample)
+  const s = settings.kind === "ready" ? settings.settings : null
+  const missing = settings.kind === "ready" ? settings.missing : null
   // Nothing missing (and known): only then is a cost worth showing, or a run worth starting.
   const ready = missing !== null && missing.length === 0
   const busy = run.running || run.starting
-  const canFind = canFindJobs(sample, estimateLoad, busy) && ready
+  const canFind = canFindJobs(sample, estimateLoad, busy) && ready && run.load === "ready" && s !== null
 
   // The server refused the start because of the setup: read it again, so the run panel can say what to fix.
   const { startError, startErrorIsConfig } = run
   useEffect(() => {
-    if (startError && startErrorIsConfig) void reloadReadiness()
-  }, [startError, startErrorIsConfig, reloadReadiness])
+    if (startError && startErrorIsConfig) void reloadSettings()
+  }, [startError, startErrorIsConfig, reloadSettings])
   const findJobs = () => {
     if (!canFind) return
     const days = WINDOWS.find((w) => w.value === searchWindow)?.days ?? null
@@ -98,15 +86,15 @@ export function Main({ state }: ScreenProps) {
   const firstUse = run.load === "ready" && run.run === null && total === 0
 
   const bootError =
-    settings.load.kind === "error"
-      ? settings.load.message
+    settings.kind === "error"
+      ? settings.message
       : run.load === "error"
         ? run.loadError
         : jobs.countsError && !jobs.counts
           ? jobs.countsError
           : null
   const retryBoot = () => {
-    if (settings.load.kind === "error") void settings.reload()
+    if (settings.kind === "error") void reloadSettings()
     if (run.load === "error") void run.retryLoad()
     if (jobs.countsError) jobs.retry()
   }
@@ -156,12 +144,12 @@ export function Main({ state }: ScreenProps) {
                     Press Find jobs to search {sourcesText(s)}.
                     {sample ? (
                       " Sample runs are free."
-                    ) : ready && !usesApify(s) ? (
+                    ) : ready && estimate?.max_usd === 0 && !usesApify(s) ? (
                       " These sources are free."
                     ) : ready && estimate && (
                       <>
                         {" "}
-                        A run can cost up to <span className="num">{money(estimate.max_usd)}</span> on Apify.
+                        A run can cost up to <span className="num">{maxCost(estimate.max_usd)}</span> on Apify.
                       </>
                     )}
                   </>

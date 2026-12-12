@@ -1,8 +1,12 @@
 """What the server is looking at: the user's real data, or the built-in sample data."""
 
+import asyncio
 import threading
+from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Literal
+
+from fastapi import HTTPException, Request
 
 from jobscout import paths
 from jobscout.db import Database
@@ -33,6 +37,35 @@ class Workspace:
         self._db: Database | None = None
         self._opened: set[Path] = set()  # database files this app has opened at least once
         self._lock = threading.Lock()
+        self._gate = asyncio.Lock()
+        self._idle = asyncio.Event()
+        self._idle.set()
+        self._requests = 0
+
+    async def hold_mode(self, request: Request) -> AsyncIterator[None]:
+        """Keep the workspace stable from request validation through the last database access.
+
+        Regular requests run concurrently. A mode switch waits for them to finish, then checks
+        for a running pipeline while new requests wait outside the gate.
+        """
+        expected = request.headers.get("X-Jobscout-Mode")
+        if request.url.path == "/api/export.csv":
+            expected = request.query_params.get("mode", expected)
+        async with self._gate:
+            if expected is not None and expected != self.mode:
+                raise HTTPException(412, "The app switched between sample and real data. Reload this tab to continue.")
+            if request.url.path == "/api/mode":
+                await self._idle.wait()
+                yield
+                return
+            self._requests += 1
+            self._idle.clear()
+        try:
+            yield
+        finally:
+            self._requests -= 1
+            if not self._requests:
+                self._idle.set()
 
     @property
     def db_file(self) -> Path:
@@ -63,9 +96,11 @@ class Workspace:
         self._require_real()
         save_settings(settings)
 
-    def save_secrets(self, secrets: Secrets) -> None:
-        self._require_real()
-        save_secrets(secrets)
+    def update_secrets(self, values: dict[str, str | None]) -> None:
+        # Two tabs can update different keys without replacing each other's changes.
+        with self._lock:
+            self._require_real()
+            save_secrets(self.secrets().model_copy(update=values))
 
     def save_profile(self, text: str) -> None:
         self._require_real()

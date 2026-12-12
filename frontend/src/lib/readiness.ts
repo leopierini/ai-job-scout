@@ -6,7 +6,7 @@ import { sourcesInUse, usesApify } from "@/lib/sources"
 export type SettingsTab = "profile" | "search" | "ai" | "keys"
 
 /** Which thing is missing: the wizard sends each to the step that fixes it. */
-export type MissingId = "profile" | "keyword" | "region" | "apify_token" | "ai_key"
+export type MissingId = "profile" | "keyword" | "region" | "indeed" | "apify_token" | "ai_key"
 
 /** One thing a real search still needs, and the Settings tab where it's fixed. */
 export interface Missing {
@@ -29,14 +29,19 @@ export function readiness(settings: Settings, keys: Keys, profile: string, mode:
   const { linkedin, indeed, scoring } = settings
   if (!profileHasText(profile)) out.push({ id: "profile", what: "Write your profile", tab: "profile" })
   const others = sourcesInUse(settings).filter((key) => key !== "linkedin" && key !== "indeed")
-  if (linkedin.keywords.length === 0 && indeed.queries.length === 0 && others.length === 0)
+  const linkedinPending = linkedin.enabled && linkedin.keywords.length > 0
+  const indeedPending = indeed.enabled && indeed.queries.length > 0
+  if (!linkedinPending && !indeedPending && others.length === 0)
     out.push({ id: "keyword", what: "Add a keyword to search for", tab: "search" })
   // LinkedIn's keywords are ignored without a region, even when another source runs.
-  if (linkedin.enabled && linkedin.regions.length === 0 && (linkedin.keywords.length > 0 || others.length === 0))
+  if (linkedin.enabled && linkedin.regions.length === 0 && (linkedinPending || (!indeedPending && !others.length)))
     out.push({ id: "region", what: "Choose where to search", tab: "search" })
-  // Free sources alone need no Apify token; LinkedIn with keywords but no region will, once it has one.
-  const linkedinPending = linkedin.enabled && linkedin.keywords.length > 0
-  if (!keys.apify_token.set && (usesApify(settings) || linkedinPending || others.length === 0))
+  if (indeedPending && indeed.countries.length === 0)
+    out.push({ id: "indeed", what: "Choose an Indeed country", tab: "search" })
+  if (indeedPending && indeed.job_types.length === 0)
+    out.push({ id: "indeed", what: "Choose an Indeed job type", tab: "search" })
+  const paidSetup = linkedinPending || indeedPending || (!others.length && (linkedin.enabled || indeed.enabled))
+  if (!keys.apify_token.set && (usesApify(settings) || paidSetup))
     out.push({ id: "apify_token", what: "Add your Apify token", tab: "keys" })
   const provider = PROVIDERS.find((p) => p.id === scoring.provider)
   if (provider?.needsKey && provider.keyField && !keys[provider.keyField].set)

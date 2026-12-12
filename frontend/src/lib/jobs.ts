@@ -4,7 +4,7 @@ export type SortKey = "score" | "posted" | "starts"
 export type SortDir = "asc" | "desc"
 
 export interface JobFilter {
-  /** Matched against the title, company and location, case-insensitive. */
+  /** All words must match across role, company, location or contact, ignoring case and accents. */
   text: string
   /** "all", or a job's source such as "linkedin" or "indeed". */
   source: string
@@ -31,13 +31,18 @@ export function sortJobs(jobs: JobOut[], key: SortKey, dir: SortDir): JobOut[] {
   })
 }
 
+function searchText(value: string) {
+  return value.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase()
+}
+
 export function filterJobs(jobs: JobOut[], { text, source, minScore }: JobFilter): JobOut[] {
-  const needle = text.trim().toLowerCase()
+  const words = searchText(text).split(/\s+/).filter(Boolean)
   return jobs.filter((j) => {
     if (source !== "all" && j.source !== source) return false
     if (minScore !== null && (j.score === null || j.score < minScore)) return false
-    if (!needle) return true
-    return [j.title, j.company, j.location].some((field) => field.toLowerCase().includes(needle))
+    if (!words.length) return true
+    const haystack = searchText([j.title, j.company, j.location, j.recruiter].join(" "))
+    return words.every((word) => haystack.includes(word))
   })
 }
 
